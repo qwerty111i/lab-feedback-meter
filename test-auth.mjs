@@ -128,6 +128,26 @@ try {
   pres.send({ type: 'set-enabled', enabled: false });
   ok(!!(await pres.wait((m) => m.type === 'state' && m.enabled === false)), 'and it can drive the session');
 
+  // ---------- the dashboard page's own key parsing (client side) ----------
+  // The page re-reads the key from location.search before handing it to the
+  // WebSocket. URLSearchParams turns "+" into a space, which corrupted the key
+  // and made the dashboard say "Not authorised" — the same trap the server had,
+  // in a second place. This tests the SHIPPED function, extracted from the file.
+  const pageHtml = fs.readFileSync(path.join(root, 'private', 'present.html'), 'utf8');
+  const block = /\/\/ >>> keyFromSearch([\s\S]*?)\/\/ <<< keyFromSearch/.exec(pageHtml);
+  const fnSrc = block && /function keyFromSearch\(search\)[\s\S]*?\n\s*\}/.exec(block[1]);
+  if (!fnSrc) {
+    ok(false, 'could not find keyFromSearch in present.html');
+  } else {
+    const keyFromSearch = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
+    ok(keyFromSearch('?key=a+b=') === 'a+b=', "the page keeps '+' in a key (this is what said 'Not authorised')");
+    ok(keyFromSearch('?key=a%2Bb%3D') === 'a+b=', 'the page decodes a percent-encoded key');
+    ok(keyFromSearch('?foo=1&key=xyz') === 'xyz', 'the page finds the key among other parameters');
+    ok(keyFromSearch('?key=tok&x=1') === 'tok', 'the page stops at the end of the key value');
+    ok(keyFromSearch('?key=') === '' && keyFromSearch('') === '', 'an absent key yields an empty string');
+    ok(keyFromSearch(`?key=${KEY}`) === KEY, 'the page recovers the test key exactly');
+  }
+
   for (const c of [anon, stu, rogue, pres]) { try { c.ws.close(); } catch { /* ignore */ } }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);

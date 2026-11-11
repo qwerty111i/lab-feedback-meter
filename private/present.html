@@ -3,9 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
   <title>Lab Feedback Meter</title>
   <link rel="stylesheet" href="/present.css">
+  <script>
+    // Applied before first paint so a light-theme user never sees a dark flash.
+    try { if (localStorage.getItem('lfm_theme') === 'light') document.documentElement.classList.add('light'); } catch (e) {}
+  </script>
 </head>
 <body>
   <header class="appbar">
@@ -14,7 +17,7 @@
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="stat" id="confstat"><b id="pct">0%</b>confused</span>
     <span class="spacer"></span>
-    <button class="btn outlined toggle" id="toggle" aria-pressed="true">Feedback on</button>
+    <button class="btn text" id="theme" title="Switch between dark and light">Dark</button>
     <button class="btn text" id="reset">Reset</button>
   </header>
 
@@ -31,6 +34,7 @@
       <div class="navrow">
         <button class="btn outlined" id="prev">Prev</button>
         <button class="btn outlined" id="next">Next</button>
+        <button class="btn poll" id="toggle" aria-pressed="true" title="Students can respond — click to pause">Poll slide: On</button>
         <span class="meta" id="posn">slide 0 of 0</span>
       </div>
     </section>
@@ -79,7 +83,23 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
-    const KEY = new URLSearchParams(location.search).get('key') || '';
+
+    // >>> keyFromSearch
+    // (test-auth.mjs extracts and tests the function below.)
+    // Read `key` out of the raw query string.
+    //
+    // NOT URLSearchParams: it decodes "+" as a space, which corrupts a key like
+    // "a+b=" so the socket answers "Not authorised". decodeURIComponent leaves
+    // "+" alone and still handles a percent-encoded ("%2B") key.
+    function keyFromSearch(search) {
+      const q = search.startsWith('?') ? search.slice(1) : search;
+      const m = /(?:^|&)key=([^&]*)/.exec(q);
+      if (!m) return '';
+      try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+    // <<< keyFromSearch
+
+    const KEY = keyFromSearch(location.search);
     let ws = null;
     let state = null;
     let stopped = false;
@@ -93,13 +113,13 @@
       ws = new WebSocket(`${proto}//${location.host}/ws${q}`);
       ws.onopen = () => { setLink(true); send({ type: 'join', role: 'presenter' }); };
       ws.onmessage = (e) => {
-        let m; try { m = JSON.parse(e.data); } catch { return; }
+        let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.type === 'error') { stopped = true; setLink(false); $('linktext').textContent = 'Not authorised'; return; }
         if (m.type === 'join-info') showJoin(m.joinUrl);
         if (m.type === 'state') { state = m; render(); }
       };
       ws.onclose = () => { setLink(false); if (!stopped) setTimeout(connect, 1500); };
-      ws.onerror = () => { try { ws.close(); } catch {} };
+      ws.onerror = () => { try { ws.close(); } catch (e) {} };
     }
     function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
     function setLink(on) {
@@ -120,7 +140,10 @@
 
       const t = $('toggle');
       t.setAttribute('aria-pressed', String(!!s.enabled));
-      t.textContent = s.enabled ? 'Feedback on' : 'Feedback off';
+      t.textContent = `Poll slide: ${s.enabled ? 'On' : 'Off'}`;
+      t.title = s.enabled
+        ? 'Students can respond — click to pause polling'
+        : 'Polling is paused — click to let students respond';
 
       $('stu').textContent = s.students;
       $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
@@ -192,6 +215,19 @@
         ul.appendChild(li);
       }
     }
+
+    // ---- theme ----
+    function paintTheme() {
+      const light = document.documentElement.classList.contains('light');
+      $('theme').textContent = light ? 'Light' : 'Dark';
+      $('theme').title = light ? 'Switch to dark' : 'Switch to light';
+    }
+    $('theme').onclick = () => {
+      const light = document.documentElement.classList.toggle('light');
+      try { localStorage.setItem('lfm_theme', light ? 'light' : 'dark'); } catch (e) {}
+      paintTheme();
+    };
+    paintTheme();
 
     $('prev').onclick = () => send({ type: 'goto', index: state.slide - 1 });
     $('next').onclick = () => send({ type: 'goto', index: state.slide + 1 });

@@ -1,15 +1,57 @@
-/* Presenter dashboard — light, Material-leaning.
-   Self-contained on purpose: the student page keeps its dark, low-glare theme
-   and neither stylesheet can affect the other.
+/* Presenter dashboard — Material-leaning, dark by default.
+   Self-contained on purpose: the student page keeps its own stylesheet, and the
+   two cannot affect each other.
 
-   Language: Roboto-ish sans, sentence case, Google blue #1a73e8, white cards on
-   a light grey page, 1px #dadce0 hairlines, 8px card radius, 4px buttons. */
+   Language: Roboto-ish sans, sentence case, hairline dividers, 8px cards,
+   4px buttons, Google blue accents. Same structure in both themes; only the
+   custom properties change, so <html class="light"> flips the whole page. */
 
-:root {
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+
+body {
+  /* ---- dark (default): Material surfaces ---- */
+  --page: #202124;
+  --card: #292a2d;
+  --line: #3c4043;
+  --line-soft: #35363a;
+  --track: #3c4043;
+  --canvas: #1b1c1f;
+  --hover: #2f3033;
+  --row-hover: #2f3033;
+  --text: #e8eaed;
+  --muted: #9aa0a6;
+  --muted-2: #80868b;
+  --blue: #8ab4f8;
+  --blue-soft: #2a3b55;
+  --blue-line: #3f5273;
+  --green: #81c995;
+  --green-soft: #233529;
+  --green-line: #2f4a36;
+  --amber: #fcad70;
+  --amber-soft: #3a2f22;
+  --amber-line: #5a4327;
+
+  font: 14px/1.5 Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--text);
+  background: var(--page);
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+html.light body {
   --page: #f8f9fa;
   --card: #ffffff;
   --line: #dadce0;
   --line-soft: #f1f3f4;
+  --track: #f1f3f4;
+  --canvas: #f1f3f4;
+  --hover: #f8fbff;
+  --row-hover: #f8f9fa;
   --text: #202124;
   --muted: #5f6368;
   --muted-2: #9aa0a6;
@@ -22,21 +64,6 @@
   --amber: #e37400;
   --amber-soft: #fef7e0;
   --amber-line: #fde293;
-}
-
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; }
-
-body {
-  font: 14px/1.5 Roboto, "Helvetica Neue", Arial, sans-serif;
-  color: var(--text);
-  background: var(--page);
-  -webkit-font-smoothing: antialiased;
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  overflow: hidden;
 }
 
 button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
@@ -55,7 +82,7 @@ h1, h2, p { margin: 0; }
   background: var(--card);
   border-bottom: 1px solid var(--line);
 }
-.appbar .title { font-size: 22px; font-weight: 400; letter-spacing: 0; }
+.appbar .title { font-size: 22px; font-weight: 400; }
 
 .spacer { flex: 1; }
 
@@ -93,11 +120,23 @@ h1, h2, p { margin: 0; }
   transition: background-color .15s, border-color .15s;
 }
 .btn.outlined { border-color: var(--line); color: var(--blue); background: var(--card); }
-.btn.outlined:hover { background: #f8fbff; border-color: var(--blue-line); }
+.btn.outlined:hover { background: var(--hover); border-color: var(--blue-line); }
 .btn.text { color: var(--blue); padding: 0 12px; }
 .btn.text:hover { background: var(--blue-soft); }
-.btn.toggle[aria-pressed="true"] { color: var(--green); border-color: var(--green-line); }
-.btn.toggle[aria-pressed="false"] { color: var(--amber); border-color: var(--amber-line); }
+/* "Poll slide" control. The state has to be readable at a glance, so it carries
+   a dot, a tinted fill, and the word itself — green/On vs amber/Off. */
+.btn.poll { border-color: var(--amber-line); color: var(--amber); background: var(--amber-soft); }
+.btn.poll::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+.btn.poll[aria-pressed="true"] { color: var(--green); border-color: var(--green-line); background: var(--green-soft); }
+.btn.poll[aria-pressed="true"]::before { background: var(--green); }
 
 /* ---------- layout ---------- */
 
@@ -119,7 +158,7 @@ h1, h2, p { margin: 0; }
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  background: var(--line-soft);
+  background: var(--canvas);
   border: 1px solid var(--line);
   border-radius: 8px;
 }
@@ -128,13 +167,7 @@ h1, h2, p { margin: 0; }
 .navrow { flex: none; display: flex; align-items: center; gap: 8px; }
 .meta { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-.side {
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding-right: 2px;
-}
+.side { overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-right: 2px; }
 
 .card {
   background: var(--card);
@@ -157,7 +190,7 @@ h1, h2, p { margin: 0; }
 .big.hot { color: var(--amber); }
 .big i { font-style: normal; font-size: 18px; color: var(--muted); margin-left: 2px; }
 
-.meter { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line-soft); }
+.meter { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--track); }
 .meter i { display: block; height: 100%; transition: width .25s ease; }
 .meter i.ok { background: var(--green); }
 .meter i.bad { background: var(--amber); }
@@ -181,7 +214,7 @@ h1, h2, p { margin: 0; }
 .tbl th.r, .tbl td.r { text-align: right; }
 .tbl td { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
 .tbl tbody tr { cursor: pointer; }
-.tbl tbody tr:hover td { background: #f8f9fa; }
+.tbl tbody tr:hover td { background: var(--row-hover); }
 .tbl tbody tr.current td { background: var(--blue-soft); }
 .tbl tbody tr.current td:first-child { border-radius: 4px 0 0 4px; }
 .tbl tbody tr.current td:last-child { border-radius: 0 4px 4px 0; }
@@ -189,7 +222,7 @@ h1, h2, p { margin: 0; }
 .tbl td.r { width: 52px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tbl tbody tr.current td.r { color: var(--amber); font-weight: 500; }
 
-.dist { display: flex; height: 6px; min-width: 90px; border-radius: 3px; overflow: hidden; background: var(--line-soft); }
+.dist { display: flex; height: 6px; min-width: 90px; border-radius: 3px; overflow: hidden; background: var(--track); }
 .dist i { display: block; height: 100%; }
 .dist i.ok { background: var(--green); }
 .dist i.bad { background: var(--amber); }
@@ -214,6 +247,7 @@ h1, h2, p { margin: 0; }
 /* ---------- join ---------- */
 
 .join { display: flex; gap: 14px; align-items: flex-start; }
+/* The QR stays on white in both themes so phone cameras can read it. */
 .join img {
   flex: none;
   width: 104px;

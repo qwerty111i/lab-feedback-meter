@@ -45,22 +45,42 @@ ok((await status('/present')) === 401, '/present without a key is refused');
 ok((await status('/present.html')) === 404, '/present.html is not fetchable directly');
 ok((await status('/api/state')) === 401, '/api/state without a key is refused');
 
-// The key, sent raw — exactly as a browser would.
-const raw = `/api/state?key=${KEY}`;
-const rawStatus = await status(raw);
-ok(rawStatus === 200, `/api/state with the raw key -> 200 (got ${rawStatus})`);
+// The key in both forms: raw (pasted into the address bar) and percent-encoded
+// (what the dashboard's own JavaScript builds before opening the socket).
+const forms = [
+  ['raw', KEY],
+  ['percent-encoded', encodeURIComponent(KEY)],
+];
+let stateJson = null;
+for (const [label, k] of forms) {
+  const code = await status(`/api/state?key=${k}`);
+  ok(code === 200, `/api/state with the ${label} key -> 200 (got ${code})`);
+  if (code === 200 && !stateJson) {
+    stateJson = await (await fetch(`${BASE}/api/state?key=${k}`)).json();
+  }
+}
+if (stateJson) {
+  console.log(`  joinUrl  ${stateJson.joinUrl}`);
+  console.log(`  slides   ${stateJson.slideCount}`);
+  console.log(`  students ${stateJson.students}`);
+  console.log(`  enabled  ${stateJson.enabled}`);
+  ok(stateJson.joinUrl === `${BASE}/`, 'the QR / join URL points at the public address');
+  ok(stateJson.slideCount > 0, `the deployed deck has slides (${stateJson.slideCount})`);
+}
 
-if (rawStatus === 200) {
-  const s = await (await fetch(BASE + raw)).json();
-  console.log(`  joinUrl  ${s.joinUrl}`);
-  console.log(`  slides   ${s.slideCount}`);
-  console.log(`  students ${s.students}`);
-  console.log(`  enabled  ${s.enabled}`);
-  ok(s.joinUrl === `${BASE}/`, 'the QR / join URL points at the public address');
-  ok(s.slideCount > 0, `the deployed deck has slides (${s.slideCount})`);
-} else {
-  const enc = await status(`/api/state?key=${encodeURIComponent(KEY)}`);
-  console.log(`  (percent-encoded key gives ${enc})`);
+// The DEPLOYED page's own key parsing — this is what reported "Not authorised".
+try {
+  const html = await (await fetch(`${BASE}/present?key=${KEY}`)).text();
+  const block = /\/\/ >>> keyFromSearch([\s\S]*?)\/\/ <<< keyFromSearch/.exec(html);
+  const fnSrc = block && /function keyFromSearch\(search\)[\s\S]*?\n\s*\}/.exec(block[1]);
+  if (!fnSrc) {
+    ok(false, 'could not find keyFromSearch in the deployed dashboard page');
+  } else {
+    const keyFromSearch = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
+    ok(keyFromSearch(`?key=${KEY}`) === KEY, "the deployed page keeps '+' in the key");
+  }
+} catch (e) {
+  ok(false, `deployed page check failed: ${e.message}`);
 }
 
 const qr = await fetch(`${BASE}/api/qr.png`);
@@ -100,13 +120,19 @@ anon.send({ type: 'join', role: 'presenter' });
 ok(!!(await waitFor(anon.msgs, (m) => m.type === 'error')), 'an unknown socket cannot become the presenter');
 ok(!anon.msgs.some((m) => m.type === 'state' && 'counts' in m), 'and it never receives dashboard data');
 
-const good = sock(`?key=${KEY}`);
-await good.open();
-good.send({ type: 'join', role: 'presenter' });
-const st = await waitFor(good.msgs, (m) => m.type === 'state' && 'counts' in m);
-ok(!!st, 'the keyed socket IS the presenter (your dashboard works)');
+// Both key forms on the socket too: the raw one a browser sends, and the
+// percent-encoded one the dashboard page builds. The second is the one that
+// produced "Not authorised".
+for (const [label, k] of forms) {
+  const c = sock(`?key=${k}`);
+  await c.open();
+  c.send({ type: 'join', role: 'presenter' });
+  const got = await waitFor(c.msgs, (m) => m.type === 'state' && 'counts' in m);
+  ok(!!got, `presenter socket with the ${label} key works`);
+  try { c.ws.close(); } catch { /* ignore */ }
+}
 
-try { anon.ws.close(); good.ws.close(); } catch { /* ignore */ }
+try { anon.ws.close(); } catch { /* ignore */ }
 
 console.log(`\n${fails === 0 ? 'ALL LIVE CHECKS PASSED' : fails + ' LIVE CHECK(S) FAILED'}`);
 process.exit(fails ? 1 : 0);
