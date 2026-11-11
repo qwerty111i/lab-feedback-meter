@@ -19,7 +19,6 @@ body {
   --track: #3c4043;
   --canvas: #1b1c1f;
   --hover: #2f3033;
-  --row-hover: #2f3033;
   --text: #e8eaed;
   --muted: #9aa0a6;
   --muted-2: #80868b;
@@ -55,7 +54,6 @@ html.light body {
   --track: #f1f3f4;
   --canvas: #f1f3f4;
   --hover: #f8fbff;
-  --row-hover: #f8f9fa;
   --text: #202124;
   --muted: #5f6368;
   --muted-2: #9aa0a6;
@@ -167,6 +165,12 @@ h1, h2, p { margin: 0; }
 html.light .btn.icon .ic-sun { display: none; }
 html.light .btn.icon .ic-moon { display: block; }
 
+/* Disabled controls: prev on the first slide, next on the last. */
+.btn:disabled { opacity: .38; cursor: default; }
+.btn:disabled:hover { background: transparent; }
+.btn.icon:disabled { color: var(--muted-2); }
+.btn.icon:disabled:hover { background: transparent; }
+
 /* ---------- scrollbars ---------- */
 
 ::-webkit-scrollbar { width: 12px; height: 12px; }
@@ -242,36 +246,10 @@ html.light .btn.icon .ic-moon { display: block; }
 .sw.ok { background: var(--green); }
 .sw.bad { background: var(--amber); }
 
-/* ---------- per-slide table ---------- */
-
-.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
-.tbl th {
-  padding: 0 0 8px;
-  text-align: left;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  border-bottom: 1px solid var(--line);
-}
-.tbl th.r, .tbl td.r { text-align: right; }
-.tbl td { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
-.tbl tbody tr { cursor: pointer; }
-.tbl tbody tr:hover td { background: var(--row-hover); }
-.tbl tbody tr.current td { background: var(--blue-soft); }
-.tbl tbody tr.current td:first-child { border-radius: 4px 0 0 4px; }
-.tbl tbody tr.current td:last-child { border-radius: 0 4px 4px 0; }
-.tbl td.n { width: 34px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.tbl td.r { width: 52px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.tbl tbody tr.current td.r { color: var(--amber); font-weight: 500; }
-
-.dist { display: flex; height: 6px; min-width: 90px; border-radius: 3px; overflow: hidden; background: var(--track); }
-.dist i { display: block; height: 100%; }
-.dist i.ok { background: var(--green); }
-.dist i.bad { background: var(--amber); }
-
 /* ---------- notes ---------- */
 
-.notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 200px; overflow-y: auto; }
+/* The notes list is the main thing to read now, so it gets the room. */
+.notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: min(420px, 46vh); overflow-y: auto; }
 .notes li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
 .notes .dim { color: var(--muted-2); }
 .nbadge {

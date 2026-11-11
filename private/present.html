@@ -17,6 +17,9 @@
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="spacer"></span>
     <button class="btn outlined" id="upload">Upload deck</button>
+    <button class="btn icon" id="showqr" aria-label="Show the join QR code full screen" title="Show the join QR code full screen">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z" fill="currentColor" stroke="none"/><path d="M19 19h2v2h-2z" fill="currentColor" stroke="none"/></svg>
+    </button>
     <button class="btn icon" id="theme" aria-label="Switch theme" title="Switch theme">
       <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
       <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -38,8 +41,12 @@
         </div>
       </div>
       <div class="navrow">
-        <button class="btn outlined" id="prev">Prev</button>
-        <button class="btn outlined" id="next">Next</button>
+        <button class="btn icon" id="prev" aria-label="Previous slide" title="Previous slide">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <button class="btn icon" id="next" aria-label="Next slide" title="Next slide">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
         <button class="btn poll" id="toggle" aria-pressed="true" title="Students can respond — click to pause">Poll slide: On</button>
         <span class="meta" id="posn">slide 0 of 0</span>
       </div>
@@ -57,16 +64,6 @@
           <span><i class="sw ok"></i>Understood</span>
           <span><i class="sw bad"></i>Confused</span>
         </div>
-      </section>
-
-      <section class="card">
-        <h2>By slide</h2>
-        <table class="tbl">
-          <thead>
-            <tr><th>#</th><th>Distribution</th><th class="r">Confused</th></tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
       </section>
 
       <section class="card">
@@ -157,6 +154,10 @@
       $('stu').textContent = s.students;
       $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
 
+      // Nothing to go back to on the first slide, or forward to on the last.
+      $('prev').disabled = !s.slideCount || s.slide <= 0;
+      $('next').disabled = !s.slideCount || s.slide >= s.slideCount - 1;
+
       const hot = !!s.current.alert;
       $('confblock').classList.toggle('hot', hot);
       $('pctBig').classList.toggle('hot', hot);
@@ -176,32 +177,7 @@
         img.hidden = true; empty.hidden = false;
       }
 
-      renderRows(s);
       renderNotes(s);
-    }
-
-    function renderRows(s) {
-      const tbody = $('rows');
-      const denom = s.students || 1;
-      tbody.innerHTML = '';
-      s.counts.forEach((c, i) => {
-        const tr = document.createElement('tr');
-        tr.tabIndex = 0;
-        tr.className = i === s.slide ? 'current' : '';
-        tr.setAttribute('aria-label', `Slide ${i + 1}: ${c.confused} confused, ${c.ok} understood. Jump to slide ${i + 1}.`);
-        tr.innerHTML =
-          `<td class="n">${String(i + 1).padStart(2, '0')}</td>` +
-          `<td><span class="dist">` +
-          `<i class="ok" style="width:${(c.ok / denom) * 100}%"></i>` +
-          `<i class="bad" style="width:${(c.confused / denom) * 100}%"></i>` +
-          `</span></td>` +
-          `<td class="r">${c.confused || '–'}</td>`;
-        tr.addEventListener('click', () => send({ type: 'goto', index: i }));
-        tr.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send({ type: 'goto', index: i }); }
-        });
-        tbody.appendChild(tr);
-      });
     }
 
     function renderNotes(s) {
@@ -252,6 +228,7 @@
     }
 
     $('upload').onclick = () => $('deckfile').click();
+    $('showqr').onclick = () => window.open('/qr', '_blank', 'noopener');
 
     $('deckfile').onchange = () => {
       const file = $('deckfile').files[0];

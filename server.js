@@ -238,9 +238,11 @@ app.get('/api/state', (req, res) => {
 });
 
 app.get('/api/qr.png', async (req, res) => {
+  // ?size= lets the full-screen join page ask for a big, crisp code.
+  const size = Math.min(2048, Math.max(128, Number(req.query.size) || 512));
   try {
     const buf = await QRCode.toBuffer(joinUrlFor(req), {
-      width: 512,
+      width: size,
       margin: 1,
       color: { dark: '#0e1218', light: '#ffffff' },
     });
