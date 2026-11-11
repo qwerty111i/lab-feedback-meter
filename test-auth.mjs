@@ -88,6 +88,11 @@ try {
   ok((await status('/present.html')) === 404, 'the presenter file is not fetchable directly');
   ok((await status('/present.css')) === 200, "the dashboard's stylesheet is served");
   ok((await status('/qr')) === 200, 'the full-screen join QR page is public');
+  const qrPage = await (await fetch(`${base}/qr`)).text();
+  ok(
+    /Responses are anonymous/.test(qrPage) && !/when your TA asks/.test(qrPage),
+    'the join page says only that responses are anonymous',
+  );
   ok((await status('/api/state')) === 401, '/api/state without a key is refused');
   ok((await status(`/api/state?key=${KEY}`)) === 200, '/api/state with the raw key is served (a "+" in a key is not a space)');
   ok((await status(`/api/state?key=${encodeURIComponent(KEY)}`)) === 200, '/api/state with a percent-encoded key is served too');
