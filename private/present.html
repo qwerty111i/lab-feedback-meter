@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lab Feedback Meter</title>
+  <title>CS 2200 Lab Feedback Meter</title>
   <link rel="stylesheet" href="/present.css">
   <script>
     // Applied before first paint so a light-theme user never sees a dark flash.
@@ -12,14 +12,18 @@
 </head>
 <body>
   <header class="appbar">
-    <h1 class="title">Lab Feedback Meter</h1>
+    <h1 class="title">CS 2200 Lab Feedback Meter</h1>
     <span class="chip" id="link"><span class="dot"></span><span id="linktext">connecting</span></span>
     <span class="stat"><b id="stu">0</b>present</span>
-    <span class="stat" id="confstat"><b id="pct">0%</b>confused</span>
     <span class="spacer"></span>
     <button class="btn outlined" id="upload">Upload deck</button>
-    <button class="btn text" id="theme" title="Switch between dark and light">Dark</button>
-    <button class="btn text" id="reset">Reset</button>
+    <button class="btn icon" id="theme" aria-label="Switch theme" title="Switch theme">
+      <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+    </button>
+    <button class="btn icon" id="reset" aria-label="Reset session" title="Reset session">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+    </button>
   </header>
 
   <main class="content">
@@ -152,10 +156,8 @@
 
       $('stu').textContent = s.students;
       $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
-      $('pct').textContent = s.current.pct + '%';
 
       const hot = !!s.current.alert;
-      $('confstat').classList.toggle('hot', hot);
       $('confblock').classList.toggle('hot', hot);
       $('pctBig').classList.toggle('hot', hot);
       $('pctBig').innerHTML = `${s.current.pct}<i>%</i>`;
@@ -224,8 +226,10 @@
     // ---- theme ----
     function paintTheme() {
       const light = document.documentElement.classList.contains('light');
-      $('theme').textContent = light ? 'Light' : 'Dark';
-      $('theme').title = light ? 'Switch to dark' : 'Switch to light';
+      const label = light ? 'Switch to dark theme' : 'Switch to light theme';
+      const btn = $('theme');
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
     }
     $('theme').onclick = () => {
       const light = document.documentElement.classList.toggle('light');

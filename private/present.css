@@ -32,6 +32,8 @@ body {
   --amber: #fcad70;
   --amber-soft: #3a2f22;
   --amber-line: #5a4327;
+  --scroll-thumb: #5f6368;
+  --scroll-thumb-hover: #80868b;
 
   font: 14px/1.5 Roboto, "Helvetica Neue", Arial, sans-serif;
   color: var(--text);
@@ -41,6 +43,8 @@ body {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 html.light body {
@@ -64,6 +68,8 @@ html.light body {
   --amber: #e37400;
   --amber-soft: #fef7e0;
   --amber-line: #fde293;
+  --scroll-thumb: #dadce0;
+  --scroll-thumb-hover: #bdc1c6;
 }
 
 button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
@@ -137,6 +143,42 @@ h1, h2, p { margin: 0; }
 }
 .btn.poll[aria-pressed="true"] { color: var(--green); border-color: var(--green-line); background: var(--green-soft); }
 .btn.poll[aria-pressed="true"]::before { background: var(--green); }
+
+/* Icon-only buttons: square, centred, stroked glyphs. */
+.btn.icon {
+  width: 36px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  color: var(--blue);
+}
+.btn.icon:hover { background: var(--blue-soft); }
+.btn.icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Show the theme you would switch TO. */
+.btn.icon .ic-moon { display: none; }
+html.light .btn.icon .ic-sun { display: none; }
+html.light .btn.icon .ic-moon { display: block; }
+
+/* ---------- scrollbars ---------- */
+
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
 
 /* ---------- layout ---------- */
 
