@@ -12,7 +12,7 @@ import WebSocket from 'ws';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3900 + Math.floor(Math.random() * 90);
-const KEY = 'test-key-123';
+const KEY = 'test-key-123+AB=';
 const DATA_DIR = path.join(os.tmpdir(), `lfm-auth-${process.pid}`);
 const base = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -87,7 +87,8 @@ try {
   ok((await status(`/present?key=${KEY}`)) === 200, '/present with the key is served');
   ok((await status('/present.html')) === 404, 'the presenter file is not fetchable directly');
   ok((await status('/api/state')) === 401, '/api/state without a key is refused');
-  ok((await status(`/api/state?key=${KEY}`)) === 200, '/api/state with the key is served');
+  ok((await status(`/api/state?key=${KEY}`)) === 200, '/api/state with the raw key is served (a "+" in a key is not a space)');
+  ok((await status(`/api/state?key=${encodeURIComponent(KEY)}`)) === 200, '/api/state with a percent-encoded key is served too');
   ok((await status('/slides/001.png')) === 200, 'slide images stay public (students need them)');
 
   // ---------- a socket with no key cannot present ----------
@@ -118,7 +119,8 @@ try {
   ok(!rogue.gotPresenterData(), 'an unjoined socket cannot drive the session (no data at all)');
 
   // ---------- the real key works ----------
-  const pres = socket('?key=' + encodeURIComponent(KEY));
+  // Sent RAW, the way a browser transmits a pasted key — punctuation intact.
+  const pres = socket(`?key=${KEY}`);
   await pres.open();
   pres.send({ type: 'join', role: 'presenter' });
   ok(!!(await pres.wait((m) => m.type === 'state' && 'counts' in m)), 'the keyed socket receives presenter data');

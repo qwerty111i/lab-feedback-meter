@@ -193,7 +193,25 @@ function safeEqual(a, b) {
 
 function presenterAllowed(req) {
   if (!PRESENTER_KEY) return true;
-  return safeEqual(req.query.key, PRESENTER_KEY) || safeEqual(req.headers['x-presenter-key'], PRESENTER_KEY);
+  return safeEqual(rawQueryParam(req, 'key'), PRESENTER_KEY) || safeEqual(req.headers['x-presenter-key'], PRESENTER_KEY);
+}
+
+// Read a query parameter from the RAW query string.
+//
+// Express's parser and the URLSearchParams API both decode `+` as a space, which
+// corrupts a key like `a+b=`: it arrives as `a b=`, never matches, and the
+// dashboard answers 401 with no clue why. decodeURIComponent leaves `+` alone,
+// so this survives keys with punctuation. Percent-encoded keys (`%2B`) work too.
+function rawQueryParam(req, name) {
+  const url = req.url || '';
+  const qs = url.includes('?') ? url.slice(url.indexOf('?') + 1) : '';
+  const m = new RegExp(`(?:^|&)${name}=([^&]*)`).exec(qs);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
 }
 
 app.get('/', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
@@ -364,7 +382,7 @@ function handle(ws, raw) {
 wss.on('connection', (ws, req) => {
   // A valid ?key= is what earns the right to act as the presenter on this
   // socket; it is checked once, at connect time.
-  const key = new URL(req.url, 'http://localhost').searchParams.get('key');
+  const key = rawQueryParam(req, 'key');
   const authorized = !PRESENTER_KEY || safeEqual(key, PRESENTER_KEY);
   clients.set(ws, { role: null, token: null, req, authorized });
   ws.on('message', (raw) => handle(ws, raw));

@@ -145,6 +145,22 @@ The QR code and join URL come from the incoming request, so they point at the
 public address automatically. A `Dockerfile` is included if you'd rather use
 Fly, Railway, or a server of your own.
 
+### Verify the deployment
+
+```powershell
+npm run verify -- https://<your-app>.onrender.com "your-key"
+```
+
+It checks the site is up, that the dashboard is genuinely locked (401 without the
+key, 404 for the raw presenter file), that an unknown socket cannot claim to be
+the presenter, and that your key works **the way a browser sends it**.
+
+That last check matters more than it looks: a key containing `+` is decoded as a
+*space* by most query parsers, so a raw key silently fails and you get a
+misleading "key required" on your own dashboard. This app reads the key out of
+the raw query string to avoid that, and the test suite covers a key containing
+both `+` and `=`.
+
 ### Free plan caveats
 
 - **It sleeps.** After ~15 minutes idle the service spins down and the first
