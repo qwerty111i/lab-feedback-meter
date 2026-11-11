@@ -250,7 +250,8 @@ lab-feedback-meter/
 │   ├── index.html         student page
 │   └── style.css
 ├── private/
-│   └── present.html       dashboard — only via the key-checked route
+│   ├── present.html       dashboard — only via the key-checked route
+│   └── present.css        dashboard styling (light theme)
 ├── scripts/
 │   └── import-slides.mjs  PDF → ./slides images
 ├── slides/                your deck as images (001.png, 002.png, …)

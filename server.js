@@ -223,6 +223,10 @@ app.get('/present', (req, res) => {
   res.sendFile(path.join(PRESENTER_DIR, 'present.html'));
 });
 
+// The dashboard's own stylesheet. Not sensitive — it is only styling, and a CSS
+// request cannot carry the key.
+app.get('/present.css', (_req, res) => res.sendFile(path.join(PRESENTER_DIR, 'present.css')));
+
 app.get('/api/state', (req, res) => {
   if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
   res.json({ ...presenterSnapshot(), joinUrl: joinUrlFor(req) });

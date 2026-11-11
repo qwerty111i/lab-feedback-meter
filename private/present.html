@@ -3,76 +3,74 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light">
   <title>Lab Feedback Meter</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/present.css">
 </head>
-<body class="presenter">
-  <header class="bar">
-    <span class="brand">Lab Feedback Meter</span>
-    <span class="link" id="link"><i class="dot"></i><span id="linktext">connecting</span></span>
-    <span class="sep"></span>
-    <span class="stat"><b id="stu">0</b>&nbsp;present</span>
-    <span class="stat">slide&nbsp;<b id="posn">0/0</b></span>
-    <span class="stat" id="confstat">confused&nbsp;<b id="pct">0%</b></span>
-    <span class="grow"></span>
-    <button class="btn toggle" id="toggle" aria-pressed="true">feedback on</button>
-    <button class="btn" id="reset">reset</button>
+<body>
+  <header class="appbar">
+    <h1 class="title">Lab Feedback Meter</h1>
+    <span class="chip" id="link"><span class="dot"></span><span id="linktext">connecting</span></span>
+    <span class="stat"><b id="stu">0</b>present</span>
+    <span class="stat" id="confstat"><b id="pct">0%</b>confused</span>
+    <span class="spacer"></span>
+    <button class="btn outlined toggle" id="toggle" aria-pressed="true">Feedback on</button>
+    <button class="btn text" id="reset">Reset</button>
   </header>
 
-  <main class="layout">
+  <main class="content">
     <section class="stage">
-      <div class="frame">
+      <div class="canvas">
         <img id="slide" alt="Current slide" hidden>
         <div id="empty" class="empty" hidden>
-          <p><b>No slides found.</b></p>
+          <p><strong>No slides found.</strong></p>
           <p>Export the deck to PDF, then run:</p>
           <pre>npm run import-slides -- "C:\path\to\deck.pdf"</pre>
         </div>
       </div>
-      <div class="nav">
-        <button class="btn" id="prev">‹ prev</button>
-        <button class="btn" id="next">next ›</button>
-        <span class="hint">arrow keys / space</span>
+      <div class="navrow">
+        <button class="btn outlined" id="prev">Prev</button>
+        <button class="btn outlined" id="next">Next</button>
+        <span class="meta" id="posn">slide 0 of 0</span>
       </div>
     </section>
 
-    <aside class="rail">
-      <section class="block" id="confblock">
-        <h2>confused</h2>
-        <div class="readout">
-          <span class="big" id="pctBig">0<i>%</i></span>
-          <span class="detail" id="detail">0 of 0 present · 0 responded</span>
+    <aside class="side">
+      <section class="card" id="confblock">
+        <div class="cardhead">
+          <h2>Confused on this slide</h2>
+          <span class="hint" id="detail">0 of 0 present</span>
         </div>
+        <div class="readout"><span class="big" id="pctBig">0<i>%</i></span></div>
         <div class="meter"><i class="ok" id="mOk"></i><i class="bad" id="mBad"></i></div>
-        <div class="keyline">
-          <span><i class="sw ok"></i>understood</span>
-          <span><i class="sw bad"></i>confused</span>
+        <div class="legend">
+          <span><i class="sw ok"></i>Understood</span>
+          <span><i class="sw bad"></i>Confused</span>
         </div>
       </section>
 
-      <section class="block">
-        <h2>per slide</h2>
+      <section class="card">
+        <h2>By slide</h2>
         <table class="tbl">
           <thead>
-            <tr><th>#</th><th>distribution</th><th class="r">conf</th></tr>
+            <tr><th>#</th><th>Distribution</th><th class="r">Confused</th></tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
       </section>
 
-      <section class="block">
-        <h2>notes <b id="notecount">0</b></h2>
-        <ul class="notes" id="comments"><li class="dim">none yet</li></ul>
+      <section class="card">
+        <h2>Notes <span class="count" id="notecount">0</span></h2>
+        <ul class="notes" id="comments"><li class="dim">No notes yet.</li></ul>
       </section>
 
-      <section class="block">
-        <h2>join</h2>
-        <div class="joinstrip">
+      <section class="card">
+        <h2>Join</h2>
+        <div class="join">
           <img id="qr" alt="QR code to join" hidden>
-          <div class="joinmeta">
+          <div>
             <div class="url" id="joinurl">—</div>
-            <p class="dim">scan · tap understood or confused · anonymous, totals only</p>
+            <p class="sub">Students scan, then tap Understood or Confused. Anonymous.</p>
           </div>
         </div>
       </section>
@@ -96,7 +94,7 @@
       ws.onopen = () => { setLink(true); send({ type: 'join', role: 'presenter' }); };
       ws.onmessage = (e) => {
         let m; try { m = JSON.parse(e.data); } catch { return; }
-        if (m.type === 'error') { stopped = true; setLink(false); $('linktext').textContent = 'not authorised'; return; }
+        if (m.type === 'error') { stopped = true; setLink(false); $('linktext').textContent = 'Not authorised'; return; }
         if (m.type === 'join-info') showJoin(m.joinUrl);
         if (m.type === 'state') { state = m; render(); }
       };
@@ -106,7 +104,7 @@
     function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
     function setLink(on) {
       $('link').classList.toggle('on', on);
-      $('linktext').textContent = on ? 'live' : 'reconnecting';
+      $('linktext').textContent = on ? 'Live' : 'Reconnecting';
     }
 
     function showJoin(url) {
@@ -122,10 +120,10 @@
 
       const t = $('toggle');
       t.setAttribute('aria-pressed', String(!!s.enabled));
-      t.textContent = s.enabled ? 'feedback on' : 'feedback off';
+      t.textContent = s.enabled ? 'Feedback on' : 'Feedback off';
 
       $('stu').textContent = s.students;
-      $('posn').textContent = `${s.slideCount ? s.slide + 1 : 0}/${s.slideCount}`;
+      $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
       $('pct').textContent = s.current.pct + '%';
 
       const hot = !!s.current.alert;
@@ -167,7 +165,7 @@
           `<i class="ok" style="width:${(c.ok / denom) * 100}%"></i>` +
           `<i class="bad" style="width:${(c.confused / denom) * 100}%"></i>` +
           `</span></td>` +
-          `<td class="r">${c.confused || ''}</td>`;
+          `<td class="r">${c.confused || '–'}</td>`;
         tr.addEventListener('click', () => send({ type: 'goto', index: i }));
         tr.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send({ type: 'goto', index: i }); }
@@ -179,7 +177,7 @@
     function renderNotes(s) {
       const ul = $('comments');
       $('notecount').textContent = s.comments.length;
-      if (!s.comments.length) { ul.innerHTML = '<li class="dim">none yet</li>'; return; }
+      if (!s.comments.length) { ul.innerHTML = '<li class="dim">No notes yet.</li>'; return; }
       ul.innerHTML = '';
       for (const c of s.comments.slice(0, 30)) {
         const li = document.createElement('li');
