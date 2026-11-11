@@ -6,11 +6,14 @@
   <meta name="theme-color" content="#0a0c11">
   <meta name="color-scheme" content="dark">
   <title>CS 2200 Lab Feedback Meter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body class="student">
   <main class="panel">
-    <p class="prompt">How was that slide?</p>
+    <p class="prompt" id="prompt">How was that slide?</p>
 
     <div class="choices" id="choices">
       <button class="choice ok" id="ok" aria-pressed="false">
@@ -26,6 +29,11 @@
     <section class="idle" id="idle" hidden>
       <p>Waiting for the next slide</p>
       <p class="dim">Feedback is off for this one.</p>
+    </section>
+
+    <section class="idle" id="problem" hidden>
+      <p id="problemtitle">Session not found</p>
+      <p class="dim" id="problemtext">Ask your TA for a fresh link or QR code.</p>
     </section>
 
     <section class="note" id="note" hidden>
@@ -55,28 +63,54 @@
       return t;
     })();
 
+    // The session code lives in the path: /s/ABC123
+    const SESSION = (() => {
+      const m = /^\/s\/([^/?#]+)/.exec(location.pathname);
+      return m ? decodeURIComponent(m[1]).toUpperCase() : '';
+    })();
+
     let ws = null;
+    let stopped = false;
     let currentSlide = 0;
     let selected = null; // 'ok' | 'confused' | null
     let enabled = true;  // TA-controlled: whether the choices are shown at all
 
     function connect() {
+      if (stopped) return;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws`);
       ws.onopen = () => {
         setConn(true);
-        send({ type: 'join', role: 'student', token });
+        send({ type: 'join', role: 'student', token, session: SESSION });
       };
       ws.onmessage = (e) => {
         let m; try { m = JSON.parse(e.data); } catch { return; }
+        if (m.type === 'error') {
+          stopped = true;
+          setConn(true);
+          giveUp('Session not found', 'That session has finished or been removed. Ask your TA for a fresh link or QR code.');
+          return;
+        }
         if (m.type !== 'state') return;
         // Answers are per slide: a new slide starts with nothing selected.
         if (m.slide !== currentSlide && selected) clearLocal();
         currentSlide = m.slide;
         applyEnabled(m.enabled !== false);
       };
-      ws.onclose = () => { setConn(false); setTimeout(connect, 1500); };
+      ws.onclose = () => { setConn(false); if (!stopped) setTimeout(connect, 1500); };
       ws.onerror = () => { try { ws.close(); } catch {} };
+    }
+
+    // Nothing to tap: no session code in the link, or the session is gone.
+    function giveUp(title, text) {
+      $('choices').hidden = true;
+      $('idle').hidden = true;
+      $('note').hidden = true;
+      $('prompt').hidden = true;
+      $('connlost').hidden = true;
+      $('problemtitle').textContent = title;
+      $('problemtext').textContent = text;
+      $('problem').hidden = false;
     }
 
     function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
@@ -152,7 +186,8 @@
     setInterval(() => send({ type: 'heartbeat' }), 30000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) send({ type: 'heartbeat' }); });
 
-    connect();
+    if (SESSION) connect();
+    else giveUp('This link has no session', 'Scan your TA\u2019s QR code, or ask them for the session link.');
   </script>
 </body>
 </html>

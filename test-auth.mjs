@@ -80,12 +80,26 @@ function socket(query) {
 try {
   if (!(await waitForServer())) throw new Error('server did not start');
 
+  // ---------- sessions ----------
+  const made = await (await fetch(`${base}/api/sessions?key=${KEY}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'auth test' }),
+  })).json();
+  const S = made.code;
+  ok(/^[A-Z0-9]{6}$/.test(S || ''), `the key can create a session (${S})`);
+
   // ---------- HTTP surface ----------
   ok((await status('/')) === 200, 'student page is public');
+  ok((await status(`/s/${S}`)) === 200, 'a session link serves the student page');
+  ok((await status('/api/state')) === 401, '/api/state without a key is refused');
+  ok((await status('/api/sessions')) === 401, '/api/sessions without a key is refused');
   ok((await status('/present')) === 401, '/present without a key is refused');
   ok((await status('/present?key=wrong')) === 401, '/present with a wrong key is refused');
-  ok((await status(`/present?key=${KEY}`)) === 200, '/present with the key is served');
+  ok((await status('/present?key=' + KEY)) === 200, '/present with the key serves the session chooser');
+  ok((await status(`/present?key=${KEY}&s=${S}`)) === 200, '/present with a session serves the dashboard');
   ok((await status('/present.html')) === 404, 'the presenter file is not fetchable directly');
+  ok((await status('/sessions.html')) === 404, 'the sessions page is not fetchable directly');
   ok((await status('/present.css')) === 200, "the dashboard's stylesheet is served");
   ok((await status('/qr')) === 200, 'the full-screen join QR page is public');
   const qrPage = await (await fetch(`${base}/qr`)).text();
@@ -93,27 +107,44 @@ try {
     /Responses are anonymous/.test(qrPage) && !/when your TA asks/.test(qrPage),
     'the join page says only that responses are anonymous',
   );
-  ok((await status('/api/state')) === 401, '/api/state without a key is refused');
-  ok((await status(`/api/state?key=${KEY}`)) === 200, '/api/state with the raw key is served (a "+" in a key is not a space)');
-  ok((await status(`/api/state?key=${encodeURIComponent(KEY)}`)) === 200, '/api/state with a percent-encoded key is served too');
   ok((await status('/slides/001.png')) === 200, 'slide images stay public (students need them)');
+  ok((await status(`/api/qr.png?s=${S}`)) === 200, 'a session QR code is served');
+
+  ok((await status(`/api/state?key=${KEY}`)) === 404, '/api/state with no session is refused');
+  ok((await status(`/api/state?key=${KEY}&s=ZZZZZZ`)) === 404, 'an unknown session is refused');
+  ok((await status(`/api/state?key=${KEY}&s=${S}`)) === 200, 'a session snapshot needs the key');
+  ok(
+    (await status(`/api/state?key=${KEY}&s=${S}`)) === 200,
+    '/api/state with the raw key is served (a "+" in a key is not a space)',
+  );
+  ok(
+    (await status(`/api/state?key=${encodeURIComponent(KEY)}&s=${S}`)) === 200,
+    '/api/state with a percent-encoded key is served too',
+  );
 
   // ---------- a socket with no key cannot present ----------
   const anon = socket('');
   await anon.open();
-  anon.send({ type: 'join', role: 'presenter' });
+  anon.send({ type: 'join', role: 'presenter', session: S });
   ok(!!(await anon.wait((m) => m.type === 'error')), 'an unknown socket asking to present gets an error');
   await sleep(300);
   ok(anon.isClosed(), 'that socket is then closed');
   ok(!anon.gotPresenterData(), 'and it never receives presenter data');
 
+  // ---------- a valid key naming a session that does not exist ----------
+  const bogus = socket(`?key=${KEY}`);
+  await bogus.open();
+  bogus.send({ type: 'join', role: 'presenter', session: 'ZZZZZZ' });
+  ok(!!(await bogus.wait((m) => m.type === 'error')), 'a keyed socket naming an unknown session is refused');
+  ok(!bogus.gotPresenterData(), 'and receives nothing for it');
+
   // ---------- a student cannot escalate to presenter ----------
   const stu = socket('');
   await stu.open();
-  stu.send({ type: 'join', role: 'student', token: 'tok-x' });
+  stu.send({ type: 'join', role: 'student', token: 'tok-x', session: S });
   const sstate = await stu.wait((m) => m.type === 'state');
   ok(!!sstate && !('counts' in sstate), 'a student connection works and receives no counts');
-  stu.send({ type: 'join', role: 'presenter' });
+  stu.send({ type: 'join', role: 'presenter', session: S });
   ok(!!(await stu.wait((m) => m.type === 'error')), 'escalating a student socket to presenter is refused');
   ok(!stu.gotPresenterData(), 'and it still never receives counts');
 
@@ -129,8 +160,10 @@ try {
   // Sent RAW, the way a browser transmits a pasted key — punctuation intact.
   const pres = socket(`?key=${KEY}`);
   await pres.open();
-  pres.send({ type: 'join', role: 'presenter' });
-  ok(!!(await pres.wait((m) => m.type === 'state' && 'counts' in m)), 'the keyed socket receives presenter data');
+  pres.send({ type: 'join', role: 'presenter', session: S });
+  const snap = await pres.wait((m) => m.type === 'state' && 'counts' in m);
+  ok(!!snap, 'the keyed socket receives presenter data');
+  ok(!!snap && snap.session && snap.session.code === S, 'and the snapshot names its session');
   pres.send({ type: 'set-enabled', enabled: false });
   ok(!!(await pres.wait((m) => m.type === 'state' && m.enabled === false)), 'and it can drive the session');
 
@@ -140,21 +173,23 @@ try {
   // and made the dashboard say "Not authorised" — the same trap the server had,
   // in a second place. This tests the SHIPPED function, extracted from the file.
   const pageHtml = fs.readFileSync(path.join(root, 'private', 'present.html'), 'utf8');
-  const block = /\/\/ >>> keyFromSearch([\s\S]*?)\/\/ <<< keyFromSearch/.exec(pageHtml);
-  const fnSrc = block && /function keyFromSearch\(search\)[\s\S]*?\n\s*\}/.exec(block[1]);
+  const block = /\/\/ >>> paramFromSearch([\s\S]*?)\/\/ <<< paramFromSearch/.exec(pageHtml);
+  const fnSrc = block && /function paramFromSearch\(search, name\)[\s\S]*?\n\s*\}/.exec(block[1]);
   if (!fnSrc) {
-    ok(false, 'could not find keyFromSearch in present.html');
+    ok(false, 'could not find paramFromSearch in present.html');
   } else {
-    const keyFromSearch = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
-    ok(keyFromSearch('?key=a+b=') === 'a+b=', "the page keeps '+' in a key (this is what said 'Not authorised')");
-    ok(keyFromSearch('?key=a%2Bb%3D') === 'a+b=', 'the page decodes a percent-encoded key');
-    ok(keyFromSearch('?foo=1&key=xyz') === 'xyz', 'the page finds the key among other parameters');
-    ok(keyFromSearch('?key=tok&x=1') === 'tok', 'the page stops at the end of the key value');
-    ok(keyFromSearch('?key=') === '' && keyFromSearch('') === '', 'an absent key yields an empty string');
-    ok(keyFromSearch(`?key=${KEY}`) === KEY, 'the page recovers the test key exactly');
+    const param = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
+    ok(param('?key=a+b=', 'key') === 'a+b=', "the page keeps '+' in a key (this is what said 'Not authorised')");
+    ok(param('?key=a%2Bb%3D', 'key') === 'a+b=', 'the page decodes a percent-encoded key');
+    ok(param('?foo=1&key=xyz', 'key') === 'xyz', 'the page finds the key among other parameters');
+    ok(param('?key=tok&x=1', 'key') === 'tok', 'the page stops at the end of the key value');
+    ok(param('?key=', 'key') === '' && param('', 'key') === '', 'an absent key yields an empty string');
+    ok(param(`?key=${KEY}`, 'key') === KEY, 'the page recovers the test key exactly');
+    ok(param('?key=abc&s=XY12Z9', 's') === 'XY12Z9', 'the page reads the session code too');
+    ok(param('?s=XY12Z9', 's') === 'XY12Z9', 'and finds it when it comes first');
   }
 
-  for (const c of [anon, stu, rogue, pres]) { try { c.ws.close(); } catch { /* ignore */ } }
+  for (const c of [anon, bogus, stu, rogue, pres]) { try { c.ws.close(); } catch { /* ignore */ } }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);
   failures++;

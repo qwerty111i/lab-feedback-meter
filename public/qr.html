@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>Join — CS 2200 Lab Feedback Meter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
   <!--
     Projection-only view of the join code. Deliberately prints no URL: a room
     full of students should have to scan it, not read and retype it.
@@ -16,7 +19,7 @@
     body {
       background: #202124;
       color: #e8eaed;
-      font: 16px/1.5 Roboto, "Helvetica Neue", Arial, sans-serif;
+      font: 500 16px/1.5 Quicksand, "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -48,7 +51,24 @@
 </head>
 <body>
   <h1>Scan to join</h1>
-  <div class="card"><img src="/api/qr.png?size=1024" alt="QR code to join"></div>
+  <div class="card"><img id="qr" src="/api/qr.png?size=1024" alt="QR code to join"></div>
   <p>Responses are anonymous.</p>
+  <p id="nokey" hidden>Open this page from your session dashboard.</p>
+
+  <script>
+    // Read the raw query rather than URLSearchParams, for the same reason the
+    // dashboard does: `+` in a value is turned into a space by that API.
+    (function () {
+      const m = /(?:^|&)s=([^&]*)/.exec((location.search || '').replace(/^\?/, ''));
+      const code = m ? decodeURIComponent(m[1]) : '';
+      const img = document.getElementById('qr');
+      if (code) {
+        img.src = '/api/qr.png?size=1024&s=' + encodeURIComponent(code);
+      } else {
+        img.remove();
+        document.getElementById('nokey').hidden = false;
+      }
+    })();
+  </script>
 </body>
 </html>

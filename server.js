@@ -1,7 +1,11 @@
-// lab-feedback-meter — anonymous, per-slide feedback meter for live teaching.
+// CS 2200 Lab Feedback Meter — anonymous, per-slide feedback for live labs.
 //
-// One process: serves the student page, the presenter page, the slide images,
-// and a WebSocket that streams live state to the presenter.
+// One process: serves the student page, the presenter pages, the slide images,
+// and WebSockets that stream live state to each session's presenter.
+//
+// Sessions: several TAs can each own a named session. Each session has its own
+// code, student link (and QR), slide position, poll on/off and responses. The
+// slide deck itself is shared — see the README.
 //
 // Students are identified only by a random token they keep in localStorage;
 // nothing is ever attributed to a person.
@@ -16,17 +20,16 @@ import { WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 // Overridable so a host with a persistent disk — or a test — can point
 // somewhere else.
 const SLIDES_DIR = process.env.SLIDES_DIR
   ? path.resolve(process.env.SLIDES_DIR)
   : path.join(__dirname, 'slides');
-// DATA_DIR is overridable so a second instance can run against its own session.
-// The test suite uses this to stay isolated from a running server.
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
-const DATA_FILE = path.join(DATA_DIR, 'session.json');
+const DATA_FILE = path.join(DATA_DIR, 'sessions.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-// The presenter page lives outside public/ so it cannot be fetched directly —
+// The presenter pages live outside public/ so they cannot be fetched directly —
 // the only way in is the key-checked /present route.
 const PRESENTER_DIR = path.join(__dirname, 'private');
 
@@ -39,12 +42,21 @@ const ACTIVE_WINDOW_MS = 90_000;
 // A slide earns your attention when this many students are confused...
 const ALERT_MIN_PCT = 30;
 const ALERT_MIN_STUDENTS = 3;
+// Sessions nobody has touched for this long are dropped.
+const SESSION_TTL_MS = 7 * 24 * 60 * 60_000;
+
+const MAX_SLIDES = 600;
+const MAX_UPLOAD = '100mb';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
 const RESPONSES = new Set(['ok', 'confused']);
 
+// No 0/O/1/I/L, so a code is never misread aloud.
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CODE_LEN = 6;
+
 // ---------------------------------------------------------------------------
-// Slides
+// Slides (one shared deck for every session)
 // ---------------------------------------------------------------------------
 
 function naturalCompare(a, b) {
@@ -68,8 +80,10 @@ try {
     const next = listSlides();
     if (next.length !== slides.length || next.some((f, i) => f !== slides[i])) {
       slides = next;
-      if (session.slide >= slides.length) session.slide = Math.max(0, slides.length - 1);
-      broadcast();
+      for (const s of sessions.values()) {
+        if (s.slide >= slides.length) s.slide = Math.max(0, slides.length - 1);
+      }
+      broadcastAll();
     }
   });
 } catch {
@@ -77,38 +91,80 @@ try {
 }
 
 // ---------------------------------------------------------------------------
-// Session state
+// Sessions
 // ---------------------------------------------------------------------------
 
-const session = {
-  slide: 0,
-  // Whether students are shown the understood/confused choices at all. Off is
-  // for intro/admin slides, where the question would be meaningless.
-  enabled: true,
-  // slide index -> Map<studentToken, 'ok' | 'confused'>
-  responses: new Map(),
-  comments: [], // { slide, text, ts }
-  students: new Map(), // token -> lastSeenMs
-  createdAt: Date.now(),
-};
+/** code -> { code, name, slide, enabled, responses, comments, students, ... } */
+const sessions = new Map();
 
-function loadSession() {
+function newCode() {
+  for (;;) {
+    let code = '';
+    for (let i = 0; i < CODE_LEN; i++) code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+    if (!sessions.has(code)) return code;
+  }
+}
+
+function createSession(name) {
+  const code = newCode();
+  const clean = String(name || '').trim().slice(0, 60);
+  const s = {
+    code,
+    name: clean || `Session ${sessions.size + 1}`,
+    slide: 0,
+    enabled: true,
+    // slide index -> Map<studentToken, 'ok' | 'confused'>
+    responses: new Map(),
+    comments: [], // { slide, text, ts }
+    students: new Map(), // token -> lastSeenMs
+    createdAt: Date.now(),
+    lastSeenAt: Date.now(),
+  };
+  sessions.set(code, s);
+  saveSoon();
+  return s;
+}
+
+function pruneSessions() {
+  const cutoff = Date.now() - SESSION_TTL_MS;
+  let changed = false;
+  for (const [code, s] of sessions) {
+    if (s.lastSeenAt < cutoff) {
+      sessions.delete(code);
+      changed = true;
+    }
+  }
+  if (changed) saveSoon();
+}
+
+function loadSessions() {
   try {
     const j = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (typeof j.slide === 'number') session.slide = j.slide;
-    if (typeof j.enabled === 'boolean') session.enabled = j.enabled;
-    if (Array.isArray(j.comments)) session.comments = j.comments;
-    if (j.responses && typeof j.responses === 'object') {
-      for (const [k, v] of Object.entries(j.responses)) {
-        if (!v || typeof v !== 'object') continue;
-        const m = new Map();
-        for (const [tok, val] of Object.entries(v)) if (RESPONSES.has(val)) m.set(tok, val);
-        if (m.size) session.responses.set(Number(k), m);
+    for (const [code, v] of Object.entries(j.sessions || {})) {
+      if (!v || typeof v !== 'object') continue;
+      const responses = new Map();
+      for (const [slide, m] of Object.entries(v.responses || {})) {
+        if (!m || typeof m !== 'object') continue;
+        const inner = new Map();
+        for (const [tok, val] of Object.entries(m)) if (RESPONSES.has(val)) inner.set(tok, val);
+        if (inner.size) responses.set(Number(slide), inner);
       }
+      sessions.set(code, {
+        code,
+        name: typeof v.name === 'string' ? v.name : 'Session',
+        slide: Number.isFinite(v.slide) ? v.slide : 0,
+        enabled: v.enabled !== false,
+        responses,
+        comments: Array.isArray(v.comments) ? v.comments : [],
+        students: new Map(),
+        createdAt: Number(v.createdAt) || Date.now(),
+        lastSeenAt: Number(v.lastSeenAt) || Date.now(),
+      });
     }
   } catch {
     /* first run */
   }
+  pruneSessions();
 }
 
 let saveTimer = null;
@@ -117,60 +173,67 @@ function saveSoon() {
   saveTimer = setTimeout(() => {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(
-        DATA_FILE,
-        JSON.stringify({
-          slide: session.slide,
-          enabled: session.enabled,
-          comments: session.comments,
-          responses: Object.fromEntries(
-            [...session.responses].map(([k, m]) => [k, Object.fromEntries(m)]),
-          ),
-          savedAt: Date.now(),
-        }),
-      );
+      const out = {};
+      for (const [code, s] of sessions) {
+        out[code] = {
+          name: s.name,
+          slide: s.slide,
+          enabled: s.enabled,
+          comments: s.comments,
+          responses: Object.fromEntries([...s.responses].map(([k, m]) => [k, Object.fromEntries(m)])),
+          createdAt: s.createdAt,
+          lastSeenAt: s.lastSeenAt,
+        };
+      }
+      fs.writeFileSync(DATA_FILE, JSON.stringify({ sessions: out, savedAt: Date.now() }));
     } catch {
       /* persistence is best-effort */
     }
   }, 400);
 }
 
-function activeStudentCount() {
+// ---------------------------------------------------------------------------
+// Tallies and snapshots
+// ---------------------------------------------------------------------------
+
+function activeStudentCount(s) {
   const now = Date.now();
   let n = 0;
-  for (const t of session.students.values()) if (now - t <= ACTIVE_WINDOW_MS) n++;
+  for (const t of s.students.values()) if (now - t <= ACTIVE_WINDOW_MS) n++;
   return n;
 }
 
-function tally(slide) {
-  const m = session.responses.get(slide);
+function tally(s, slide) {
+  const m = s.responses.get(slide);
   let ok = 0;
   let confused = 0;
   if (m) for (const v of m.values()) v === 'confused' ? confused++ : ok++;
   return { ok, confused, responded: ok + confused };
 }
 
-function presenterSnapshot() {
-  const total = activeStudentCount();
-  const counts = slides.map((_, i) => tally(i));
-  const cur = counts[session.slide] ?? { ok: 0, confused: 0, responded: 0 };
+function presenterSnapshot(s, req) {
+  const total = activeStudentCount(s);
+  const counts = slides.map((_, i) => tally(s, i));
+  const cur = counts[s.slide] ?? { ok: 0, confused: 0, responded: 0 };
   const pct = total > 0 ? Math.round((cur.confused / total) * 100) : 0;
   const alert = total >= ALERT_MIN_STUDENTS && pct >= ALERT_MIN_PCT;
   return {
     type: 'state',
-    slide: session.slide,
-    enabled: session.enabled,
+    session: { code: s.code, name: s.name },
+    joinUrl: req ? sessionUrl(req, s.code) : undefined,
+    slide: s.slide,
+    enabled: s.enabled,
     slideCount: slides.length,
     files: slides,
     students: total,
     counts,
     current: { ...cur, pct, alert },
-    comments: session.comments.slice(-50).reverse(),
+    comments: s.comments.slice(-50).reverse(),
   };
 }
 
-function studentSnapshot() {
-  return { type: 'state', slide: session.slide, slideCount: slides.length, enabled: session.enabled };
+function studentSnapshot(s) {
+  return { type: 'state', slide: s.slide, slideCount: slides.length, enabled: s.enabled };
 }
 
 // ---------------------------------------------------------------------------
@@ -181,11 +244,15 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16kb' }));
 
-function joinUrlFor(req) {
-  if (PUBLIC_URL) return `${PUBLIC_URL}/`;
+function baseUrlFor(req) {
+  if (PUBLIC_URL) return PUBLIC_URL;
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http';
   const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
-  return `${proto}://${host}/`;
+  return `${proto}://${host}`;
+}
+
+function sessionUrl(req, code) {
+  return `${baseUrlFor(req)}/s/${code}`;
 }
 
 // Constant-time compare, so a wrong key cannot be recovered byte by byte.
@@ -194,11 +261,6 @@ function safeEqual(a, b) {
   const y = Buffer.from(String(b ?? ''));
   if (x.length !== y.length) return false;
   return crypto.timingSafeEqual(x, y);
-}
-
-function presenterAllowed(req) {
-  if (!PRESENTER_KEY) return true;
-  return safeEqual(rawQueryParam(req, 'key'), PRESENTER_KEY) || safeEqual(req.headers['x-presenter-key'], PRESENTER_KEY);
 }
 
 // Read a query parameter from the RAW query string.
@@ -219,29 +281,86 @@ function rawQueryParam(req, name) {
   }
 }
 
-app.get('/', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+function presenterAllowed(req) {
+  if (!PRESENTER_KEY) return true;
+  return safeEqual(rawQueryParam(req, 'key'), PRESENTER_KEY) || safeEqual(req.headers['x-presenter-key'], PRESENTER_KEY);
+}
 
+function sessionFromRequest(req) {
+  const code = rawQueryParam(req, 's').toUpperCase();
+  return sessions.get(code) || null;
+}
+
+// Student pages. The code lives in the path, so a QR is all a student needs.
+app.get('/', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+app.get('/s/:code', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+
+// No session code -> the chooser. A code -> that session's dashboard.
 app.get('/present', (req, res) => {
   if (!presenterAllowed(req)) {
     return res.status(401).type('text').send('Presenter key required — open /present?key=YOUR_KEY');
   }
-  res.sendFile(path.join(PRESENTER_DIR, 'present.html'));
+  const page = rawQueryParam(req, 's') ? 'present.html' : 'sessions.html';
+  res.sendFile(path.join(PRESENTER_DIR, page));
 });
 
-// The dashboard's own stylesheet. Not sensitive — it is only styling, and a CSS
+// The dashboards' stylesheet. Not sensitive — it is only styling, and a CSS
 // request cannot carry the key.
 app.get('/present.css', (_req, res) => res.sendFile(path.join(PRESENTER_DIR, 'present.css')));
 
+app.get('/api/sessions', (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
+  const list = [...sessions.values()]
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+    .map((s) => ({
+      code: s.code,
+      name: s.name,
+      createdAt: s.createdAt,
+      lastSeenAt: s.lastSeenAt,
+      present: activeStudentCount(s),
+      slide: s.slide,
+      slides: slides.length,
+      url: sessionUrl(req, s.code),
+    }));
+  res.json({ sessions: list });
+});
+
+app.post('/api/sessions', (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
+  const s = createSession(req.body && req.body.name);
+  console.log(`  session created — ${s.name} (${s.code})`);
+  res.json({ code: s.code, name: s.name, url: sessionUrl(req, s.code) });
+});
+
+app.delete('/api/sessions/:code', (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
+  const code = String(req.params.code || '').toUpperCase();
+  if (!sessions.has(code)) return res.status(404).json({ error: 'no such session' });
+  sessions.delete(code);
+  for (const [ws, meta] of clients) {
+    if (meta.session !== code) continue;
+    send(ws, { type: 'error', error: 'session deleted' });
+    try { ws.close(1008, 'session deleted'); } catch { /* ignore */ }
+  }
+  saveSoon();
+  res.json({ ok: true });
+});
+
 app.get('/api/state', (req, res) => {
   if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
-  res.json({ ...presenterSnapshot(), joinUrl: joinUrlFor(req) });
+  const s = sessionFromRequest(req);
+  if (!s) return res.status(404).json({ error: 'no such session' });
+  s.lastSeenAt = Date.now();
+  res.json(presenterSnapshot(s, req));
 });
 
 app.get('/api/qr.png', async (req, res) => {
   // ?size= lets the full-screen join page ask for a big, crisp code.
   const size = Math.min(2048, Math.max(128, Number(req.query.size) || 512));
+  const s = sessionFromRequest(req);
+  const target = s ? sessionUrl(req, s.code) : `${baseUrlFor(req)}/`;
   try {
-    const buf = await QRCode.toBuffer(joinUrlFor(req), {
+    const buf = await QRCode.toBuffer(target, {
       width: size,
       margin: 1,
       color: { dark: '#0e1218', light: '#ffffff' },
@@ -253,17 +372,9 @@ app.get('/api/qr.png', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Deck upload
+// Deck upload (one shared deck; a new deck invalidates every session's tallies)
 // ---------------------------------------------------------------------------
 
-const MAX_SLIDES = 600;
-const MAX_UPLOAD = '100mb';
-
-// Render a PDF into slide images, replacing whatever deck is loaded.
-//
-// NOTE: this writes to the slides directory. On a host with an ephemeral disk
-// (Render's free tier) that means the deck is lost on the next restart — the
-// dashboard says so, and re-uploading is the intended flow there.
 async function renderDeck(buffer) {
   let pdf;
   try {
@@ -301,12 +412,15 @@ async function renderDeck(buffer) {
 
   slides = written.sort(naturalCompare);
 
-  // A new deck invalidates every per-slide tally, so start a clean session.
-  session.responses.clear();
-  session.comments = [];
-  session.slide = 0;
+  // The deck is shared, so every session's slide indices just changed. Start
+  // them all clean rather than leave tallies pointing at the wrong slides.
+  for (const s of sessions.values()) {
+    s.responses.clear();
+    s.comments = [];
+    s.slide = 0;
+  }
   saveSoon();
-  broadcast();
+  broadcastAll();
 
   return written.length;
 }
@@ -342,30 +456,43 @@ const server = createServer(app);
 // ---------------------------------------------------------------------------
 
 const wss = new WebSocketServer({ server, path: '/ws' });
-const clients = new Map(); // ws -> { role, token, req }
+const clients = new Map(); // ws -> { role, token, session, req, authorized }
 
 function send(ws, obj) {
   if (ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
 
-function broadcastPresenters() {
-  const snap = presenterSnapshot();
-  for (const [ws, meta] of clients) if (meta.role === 'presenter') send(ws, snap);
+function broadcastPresenters(onlyCode) {
+  for (const [ws, meta] of clients) {
+    if (meta.role !== 'presenter') continue;
+    if (onlyCode && meta.session !== onlyCode) continue;
+    const s = sessions.get(meta.session);
+    if (s) send(ws, presenterSnapshot(s, meta.req));
+  }
 }
 
-function broadcastStudents() {
-  const snap = studentSnapshot();
-  for (const [ws, meta] of clients) if (meta.role === 'student') send(ws, snap);
+function broadcastStudents(onlyCode) {
+  for (const [ws, meta] of clients) {
+    if (meta.role !== 'student') continue;
+    if (onlyCode && meta.session !== onlyCode) continue;
+    const s = sessions.get(meta.session);
+    if (s) send(ws, studentSnapshot(s));
+  }
 }
 
-function broadcast() {
+function broadcastAll() {
   broadcastPresenters();
   broadcastStudents();
 }
 
 function clampSlide(i) {
-  if (!Number.isFinite(i)) return session.slide;
+  if (!Number.isFinite(i)) return 0;
   return Math.max(0, Math.min(slides.length - 1, Math.trunc(i)));
+}
+
+function joinError(ws, reason) {
+  send(ws, { type: 'error', error: reason });
+  try { ws.close(1008, reason); } catch { /* ignore */ }
 }
 
 function handle(ws, raw) {
@@ -381,83 +508,108 @@ function handle(ws, raw) {
 
   switch (msg.type) {
     case 'join': {
+      const asPresenter = msg.role === 'presenter';
+      // A socket only gets presenter powers if it presented the key at
+      // connect time. Students connect without one.
+      if (asPresenter && !meta.authorized) return joinError(ws, 'presenter key required');
+
       meta.token = String(msg.token || crypto.randomUUID()).slice(0, 64);
-      if (msg.role === 'presenter') {
-        // A socket only gets presenter powers if it presented the key at
-        // connect time. Students connect without one.
-        if (!meta.authorized) {
-          send(ws, { type: 'error', error: 'presenter key required' });
-          ws.close(1008, 'unauthorized presenter');
-          break;
-        }
+      const code = String(msg.session || '').toUpperCase();
+      const s = sessions.get(code);
+      if (!s) return joinError(ws, 'unknown session');
+
+      meta.session = code;
+      s.lastSeenAt = Date.now();
+
+      if (asPresenter) {
         meta.role = 'presenter';
-        send(ws, presenterSnapshot());
-        send(ws, { type: 'join-info', joinUrl: joinUrlFor(meta.req) });
+        send(ws, presenterSnapshot(s, meta.req));
       } else {
         meta.role = 'student';
-        session.students.set(meta.token, Date.now());
-        send(ws, studentSnapshot());
-        broadcastPresenters();
+        s.students.set(meta.token, Date.now());
+        send(ws, studentSnapshot(s));
+        broadcastPresenters(s.code);
       }
+      saveSoon();
       break;
     }
 
     case 'heartbeat': {
-      if (meta.role === 'student' && meta.token) session.students.set(meta.token, Date.now());
+      if (!meta.session) break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
+      s.lastSeenAt = Date.now();
+      if (meta.role === 'student' && meta.token) s.students.set(meta.token, Date.now());
       break;
     }
 
     case 'respond': {
       if (meta.role !== 'student' || !meta.token) break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
       // With feedback switched off, ignore stray taps from still-open pages.
-      if (!session.enabled) break;
-      session.students.set(meta.token, Date.now());
-      const slide = clampSlide(session.slide); // what's on screen right now
+      if (!s.enabled) break;
 
-      let m = session.responses.get(slide);
+      s.students.set(meta.token, Date.now());
+      s.lastSeenAt = Date.now();
+      const slide = clampSlide(s.slide); // what's on screen right now
+
+      let m = s.responses.get(slide);
       if (!m) {
         m = new Map();
-        session.responses.set(slide, m);
+        s.responses.set(slide, m);
       }
       if (RESPONSES.has(msg.value)) m.set(meta.token, msg.value);
       else m.delete(meta.token); // clear
-      if (!m.size) session.responses.delete(slide);
+      if (!m.size) s.responses.delete(slide);
 
       const text = typeof msg.comment === 'string' ? msg.comment.trim().slice(0, 500) : '';
-      if (text) session.comments.push({ slide, text, ts: Date.now() });
+      if (text) s.comments.push({ slide, text, ts: Date.now() });
 
       saveSoon();
-      broadcastPresenters();
-      break;
-    }
-
-    case 'set-enabled': {
-      if (meta.role !== 'presenter') break;
-      const enabled = !!msg.enabled;
-      if (enabled === session.enabled) break;
-      session.enabled = enabled;
-      saveSoon();
-      broadcast();
+      broadcastPresenters(s.code);
       break;
     }
 
     case 'goto': {
       if (meta.role !== 'presenter') break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
       const next = clampSlide(msg.index);
-      if (next === session.slide) break;
-      session.slide = next;
+      if (next === s.slide) break;
+      s.slide = next;
+      s.lastSeenAt = Date.now();
       saveSoon();
-      broadcast();
+      broadcastPresenters(s.code);
+      broadcastStudents(s.code);
+      break;
+    }
+
+    case 'set-enabled': {
+      if (meta.role !== 'presenter') break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
+      const enabled = !!msg.enabled;
+      if (enabled === s.enabled) break;
+      s.enabled = enabled;
+      s.lastSeenAt = Date.now();
+      saveSoon();
+      broadcastPresenters(s.code);
+      broadcastStudents(s.code);
       break;
     }
 
     case 'reset': {
       if (meta.role !== 'presenter') break;
-      session.responses.clear();
-      session.comments = [];
-      session.slide = 0;
+      const s = sessions.get(meta.session);
+      if (!s) break;
+      s.responses.clear();
+      s.comments = [];
+      s.slide = 0;
+      s.lastSeenAt = Date.now();
       saveSoon();
-      broadcast();
+      broadcastPresenters(s.code);
+      broadcastStudents(s.code);
       break;
     }
   }
@@ -466,31 +618,34 @@ function handle(ws, raw) {
 wss.on('connection', (ws, req) => {
   // A valid ?key= is what earns the right to act as the presenter on this
   // socket; it is checked once, at connect time.
-  const key = rawQueryParam(req, 'key');
-  const authorized = !PRESENTER_KEY || safeEqual(key, PRESENTER_KEY);
-  clients.set(ws, { role: null, token: null, req, authorized });
+  const authorized = !PRESENTER_KEY || safeEqual(rawQueryParam(req, 'key'), PRESENTER_KEY);
+  clients.set(ws, { role: null, token: null, session: null, req, authorized });
   ws.on('message', (raw) => handle(ws, raw));
   ws.on('close', () => clients.delete(ws));
   ws.on('error', () => clients.delete(ws));
 });
 
 // Keep "present" counts fresh for idle-but-connected classes.
-setInterval(broadcastPresenters, 5000);
+setInterval(() => broadcastPresenters(), 5000);
 
-// Drop students we haven't heard from in a very long time.
+// Drop students we haven't heard from in a very long time, and old sessions.
 setInterval(() => {
   const cutoff = Date.now() - 30 * 60_000;
-  for (const [t, seen] of session.students) if (seen < cutoff) session.students.delete(t);
+  for (const s of sessions.values()) {
+    for (const [t, seen] of s.students) if (seen < cutoff) s.students.delete(t);
+  }
+  pruneSessions();
 }, 60_000);
 
 // ---------------------------------------------------------------------------
 // Go
 // ---------------------------------------------------------------------------
 
-loadSession();
+loadSessions();
 server.listen(PORT, () => {
-  console.log(`\n  Lab Feedback Meter`);
-  console.log(`  student   http://localhost:${PORT}/`);
+  console.log(`\n  CS 2200 Lab Feedback Meter`);
   console.log(`  presenter http://localhost:${PORT}/present${PRESENTER_KEY ? `?key=${PRESENTER_KEY}` : ''}`);
-  console.log(`  slides    ${slides.length} found in ./slides\n`);
+  console.log(`  students  open a session in the dashboard for its link and QR`);
+  console.log(`  slides    ${slides.length} found in ./slides`);
+  console.log(`  sessions  ${sessions.size} saved\n`);
 });

@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CS 2200 Lab Feedback Meter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="/present.css">
   <script>
     // Applied before first paint so a light-theme user never sees a dark flash.
@@ -13,6 +16,7 @@
 <body>
   <header class="appbar">
     <h1 class="title">CS 2200 Lab Feedback Meter</h1>
+    <button class="chip session" id="sessions" title="Back to all sessions"><span id="sessionname">session</span></button>
     <span class="chip" id="link"><span class="dot"></span><span id="linktext">connecting</span></span>
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="spacer"></span>
@@ -70,17 +74,6 @@
         <h2>Notes <span class="count" id="notecount">0</span></h2>
         <ul class="notes" id="comments"><li class="dim">No notes yet.</li></ul>
       </section>
-
-      <section class="card">
-        <h2>Join</h2>
-        <div class="join">
-          <img id="qr" alt="QR code to join" hidden>
-          <div>
-            <div class="url" id="joinurl">—</div>
-            <p class="sub">Students scan, then tap Understood or Confused. Anonymous.</p>
-          </div>
-        </div>
-      </section>
     </aside>
   </main>
 
@@ -90,22 +83,34 @@
   <script>
     const $ = (id) => document.getElementById(id);
 
-    // >>> keyFromSearch
+    // >>> paramFromSearch
     // (test-auth.mjs extracts and tests the function below.)
-    // Read `key` out of the raw query string.
+    // Read a parameter out of the raw query string.
     //
     // NOT URLSearchParams: it decodes "+" as a space, which corrupts a key like
     // "a+b=" so the socket answers "Not authorised". decodeURIComponent leaves
     // "+" alone and still handles a percent-encoded ("%2B") key.
-    function keyFromSearch(search) {
+    function paramFromSearch(search, name) {
       const q = search.startsWith('?') ? search.slice(1) : search;
-      const m = /(?:^|&)key=([^&]*)/.exec(q);
+      const m = new RegExp(`(?:^|&)${name}=([^&]*)`).exec(q);
       if (!m) return '';
       try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
     }
-    // <<< keyFromSearch
+    // <<< paramFromSearch
 
-    const KEY = keyFromSearch(location.search);
+    const KEY = paramFromSearch(location.search, 'key');
+    const SESSION = paramFromSearch(location.search, 's');
+
+    // Build URLs with URLSearchParams — safe in this direction: it encodes a
+    // "+" as %2B, which the server decodes back correctly.
+    function withParams(path, extra) {
+      const p = new URLSearchParams();
+      if (KEY) p.set('key', KEY);
+      for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+      const qs = p.toString();
+      return qs ? `${path}?${qs}` : path;
+    }
+
     let ws = null;
     let state = null;
     let stopped = false;
@@ -117,11 +122,15 @@
       // to act as the presenter.
       const q = KEY ? '?key=' + encodeURIComponent(KEY) : '';
       ws = new WebSocket(`${proto}//${location.host}/ws${q}`);
-      ws.onopen = () => { setLink(true); send({ type: 'join', role: 'presenter' }); };
+      ws.onopen = () => { setLink(true); send({ type: 'join', role: 'presenter', session: SESSION }); };
       ws.onmessage = (e) => {
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-        if (m.type === 'error') { stopped = true; setLink(false); $('linktext').textContent = 'Not authorised'; return; }
-        if (m.type === 'join-info') showJoin(m.joinUrl);
+        if (m.type === 'error') {
+          stopped = true;
+          setLink(false);
+          $('linktext').textContent = /session/i.test(m.error || '') ? 'No such session' : 'Not authorised';
+          return;
+        }
         if (m.type === 'state') { state = m; render(); }
       };
       ws.onclose = () => { setLink(false); if (!stopped) setTimeout(connect, 1500); };
@@ -131,13 +140,6 @@
     function setLink(on) {
       $('link').classList.toggle('on', on);
       $('linktext').textContent = on ? 'Live' : 'Reconnecting';
-    }
-
-    function showJoin(url) {
-      $('joinurl').textContent = url;
-      const qr = $('qr');
-      qr.src = '/api/qr.png?v=' + encodeURIComponent(url) + (KEY ? '&key=' + encodeURIComponent(KEY) : '');
-      qr.hidden = false;
     }
 
     function render() {
@@ -153,6 +155,10 @@
 
       $('stu').textContent = s.students;
       $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
+      if (s.session && s.session.name) {
+        $('sessionname').textContent = s.session.name;
+        document.title = `${s.session.name} — CS 2200 Lab Feedback Meter`;
+      }
 
       // Nothing to go back to on the first slide, or forward to on the last.
       $('prev').disabled = !s.slideCount || s.slide <= 0;
@@ -228,7 +234,8 @@
     }
 
     $('upload').onclick = () => $('deckfile').click();
-    $('showqr').onclick = () => window.open('/qr', '_blank', 'noopener');
+    $('showqr').onclick = () => window.open(withParams('/qr', { s: SESSION }), '_blank', 'noopener');
+    $('sessions').onclick = () => { location.href = withParams('/present'); };
 
     $('deckfile').onchange = () => {
       const file = $('deckfile').files[0];

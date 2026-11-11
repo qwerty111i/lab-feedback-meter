@@ -25,8 +25,9 @@
   --bad-bg: #241c13;
   --bad-line: #4d3a22;
 
-  --sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sans: Quicksand, "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+  /* The eyebrow/label font. No longer monospace — the whole site is Quicksand. */
+  --mono: var(--sans);
 }
 
 * { box-sizing: border-box; }
@@ -35,7 +36,7 @@
 html, body { margin: 0; height: 100%; }
 
 body {
-  font: 16px/1.5 var(--sans);
+  font: 500 16px/1.5 var(--sans);
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;

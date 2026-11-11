@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sessions — CS 2200 Lab Feedback Meter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/present.css">
+  <script>
+    try { if (localStorage.getItem('lfm_theme') === 'light') document.documentElement.classList.add('light'); } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="appbar">
+    <h1 class="title">CS 2200 Lab Feedback Meter</h1>
+    <span class="spacer"></span>
+    <span class="hint">Sessions</span>
+  </header>
+
+  <main class="chooser">
+    <section class="card">
+      <h2>New session</h2>
+      <div class="createform">
+        <input class="newinput" id="newname" type="text" maxlength="60" placeholder="e.g. Mon 2pm lab" autocomplete="off">
+        <button class="btn outlined" id="create">Create</button>
+      </div>
+      <p class="hintline">Each session gets its own student link and QR code, and its own responses. The slide deck is shared.</p>
+    </section>
+
+    <section class="card">
+      <h2>Sessions <span class="count" id="count">0</span></h2>
+      <div id="list" class="slist"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // >>> paramFromSearch
+    // Read a parameter out of the raw query string.
+    //
+    // NOT URLSearchParams: it decodes "+" as a space, which corrupts a key like
+    // "a+b=" so the socket answers "Not authorised". decodeURIComponent leaves
+    // "+" alone and still handles a percent-encoded ("%2B") key.
+    function paramFromSearch(search, name) {
+      const q = search.startsWith('?') ? search.slice(1) : search;
+      const m = new RegExp(`(?:^|&)${name}=([^&]*)`).exec(q);
+      if (!m) return '';
+      try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+    // <<< paramFromSearch
+
+    const KEY = paramFromSearch(location.search, 'key');
+
+    // Build URLs with URLSearchParams — safe in this direction: it encodes a
+    // "+" as %2B, which the server decodes back correctly. Only *reading* a
+    // query string with it is the trap.
+    function withParams(path, extra) {
+      const p = new URLSearchParams();
+      if (KEY) p.set('key', KEY);
+      for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+      const qs = p.toString();
+      return qs ? `${path}?${qs}` : path;
+    }
+
+    let toastTimer = null;
+    function toast(msg, kind) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.toggle('error', kind === 'error');
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+    }
+
+    function ago(ts) {
+      const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+      if (s < 60) return 'just now';
+      if (s < 3600) return `${Math.round(s / 60)} min ago`;
+      if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+      return `${Math.round(s / 86400)} d ago`;
+    }
+
+    function open(code) {
+      location.href = withParams('/present', { s: code });
+    }
+
+    async function load() {
+      try {
+        const r = await fetch(withParams('/api/sessions'));
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const { sessions } = await r.json();
+        $('count').textContent = sessions.length;
+        const list = $('list');
+        if (!sessions.length) {
+          list.innerHTML = '<p class="hintline">No sessions yet — create one above.</p>';
+          return;
+        }
+        list.innerHTML = '';
+        for (const s of sessions) {
+          const row = document.createElement('div');
+          row.className = 'srow';
+
+          const main = document.createElement('div');
+          main.className = 'smain';
+          const name = document.createElement('div');
+          name.className = 'sname';
+          name.textContent = s.name;
+          const code = document.createElement('span');
+          code.className = 'scode';
+          code.textContent = s.code;
+          name.append(code);
+          const meta = document.createElement('div');
+          meta.className = 'smeta';
+          meta.textContent = `${s.present} present · ${s.slides} slides · started ${ago(s.createdAt)} · used ${ago(s.lastSeenAt)}`;
+          main.append(name, meta);
+
+          const actions = document.createElement('div');
+          actions.className = 'sactions';
+          const openBtn = document.createElement('button');
+          openBtn.className = 'btn outlined';
+          openBtn.textContent = 'Open';
+          openBtn.onclick = () => open(s.code);
+          const del = document.createElement('button');
+          del.className = 'btn text';
+          del.textContent = 'Delete';
+          del.onclick = async () => {
+            if (!confirm(`Delete the session "${s.name}" (${s.code})? Its responses disappear.`)) return;
+            const r2 = await fetch(withParams(`/api/sessions/${encodeURIComponent(s.code)}`), { method: 'DELETE' });
+            if (r2.ok) { toast(`Deleted "${s.name}".`); load(); }
+            else toast(`Could not delete: HTTP ${r2.status}`, 'error');
+          };
+          actions.append(openBtn, del);
+
+          row.append(main, actions);
+          list.append(row);
+        }
+      } catch (e) {
+        toast(`Could not load sessions: ${e.message}`, 'error');
+      }
+    }
+
+    async function create() {
+      const name = $('newname').value.trim();
+      try {
+        const r = await fetch(withParams('/api/sessions'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const s = await r.json();
+        open(s.code);
+      } catch (e) {
+        toast(`Could not create the session: ${e.message}`, 'error');
+      }
+    }
+
+    $('create').onclick = create;
+    $('newname').addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+
+    load();
+  </script>
+</body>
+</html>

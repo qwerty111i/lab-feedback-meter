@@ -17,6 +17,7 @@ const PORT = 3300 + Math.floor(Math.random() * 400);
 // Its own data directory, so a server you already have running cannot leak
 // saved session state into this test.
 const DATA_DIR = path.join(os.tmpdir(), `lfm-test-${process.pid}`);
+const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
@@ -76,7 +77,7 @@ async function waitForServer(ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/api/state`);
+      const r = await fetch(`${BASE}/`);
       if (r.ok) return true;
     } catch {
       /* not up yet */
@@ -89,14 +90,24 @@ async function waitForServer(ms = 15000) {
 try {
   if (!(await waitForServer())) throw new Error('server did not start');
 
+  // Sessions own the live state. The deck is shared, so the slide assertions
+  // below are unchanged — but every client must name its session.
+  const made = await (await fetch(`${BASE}/api/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'e2e' }),
+  })).json();
+  const SESSION = made.code;
+  ok(/^[A-Z0-9]{6}$/.test(SESSION || ''), `created a session (${SESSION})`);
+
   const p = client('presenter');
   const a = client('studentA');
   const b = client('studentB');
   await Promise.all([p.open(), a.open(), b.open()]);
 
-  p.send({ type: 'join', role: 'presenter' });
-  a.send({ type: 'join', role: 'student', token: 'tok-A' });
-  b.send({ type: 'join', role: 'student', token: 'tok-B' });
+  p.send({ type: 'join', role: 'presenter', session: SESSION });
+  a.send({ type: 'join', role: 'student', token: 'tok-A', session: SESSION });
+  b.send({ type: 'join', role: 'student', token: 'tok-B', session: SESSION });
 
   const s0 = await p.wait((m) => m.type === 'state' && m.students >= 2);
   const slideCount = s0.slideCount;
@@ -104,8 +115,8 @@ try {
   ok(s0.files.length === slideCount, 'presenter receives one filename per slide');
   ok(typeof s0.counts[0] === 'object' && 'confused' in s0.counts[0], 'per-slide counts carry ok/confused');
 
-  const info = await p.wait((m) => m.type === 'join-info', { allowPast: true });
-  ok(/^https?:\/\//.test(info.joinUrl), `join URL looks right: ${info.joinUrl}`);
+  ok(/^https?:\/\/.+\/s\/[A-Z0-9]+\/?$/.test(s0.joinUrl || ''), `joinUrl is the session link: ${s0.joinUrl}`);
+  ok(!!s0.session && s0.session.code === SESSION, 'the snapshot names its session');
 
   // One confused out of two present.
   a.send({ type: 'respond', value: 'confused' });
@@ -143,7 +154,7 @@ try {
   // A third student makes 3, so the alert can fire.
   const c = client('studentC');
   await c.open();
-  c.send({ type: 'join', role: 'student', token: 'tok-C' });
+  c.send({ type: 'join', role: 'student', token: 'tok-C', session: SESSION });
   const s6 = await p.wait((m) => m.type === 'state' && m.students >= 3 && m.current.confused === 2);
   ok(s6.current.pct === 67, `2 of 3 = 67% (got ${s6.current.pct})`);
   c.send({ type: 'respond', value: 'confused' });

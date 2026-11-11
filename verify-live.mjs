@@ -1,17 +1,17 @@
 // Live deployment check. Verifies the hosted app is up, that the dashboard is
-// actually locked, and that the key works the way a browser would send it.
+// actually locked, and that the key works the way a browser sends it.
 //
 //   node verify-live.mjs https://your-app.onrender.com 'your-key'
 //
-// Sends the key RAW (with a literal + if it has one), because that is what a
-// browser transmits when you paste a key into the address bar.
+// Creates a temporary session for the socket checks and deletes it afterwards,
+// so it never disturbs a session you are actually using.
 
 import WebSocket from 'ws';
 
 const BASE = (process.argv[2] || '').replace(/\/+$/, '');
 const KEY = process.argv[3] || '';
 if (!BASE) {
-  console.error("usage: node verify-live.mjs <base-url> <key>");
+  console.error('usage: node verify-live.mjs <base-url> <key>');
   process.exit(1);
 }
 
@@ -23,11 +23,21 @@ const ok = (cond, msg) => {
 
 const started = Date.now();
 const elapsed = () => `${Math.round((Date.now() - started) / 1000)}s`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// URLSearchParams is safe for *building*: it encodes "+" as %2B, which the
+// server decodes back correctly. Only reading a query with it is the trap.
+function url(path, extra) {
+  const p = new URLSearchParams();
+  if (KEY) p.set('key', KEY);
+  for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+  const qs = p.toString();
+  return `${BASE}${path}${qs ? `?${qs}` : ''}`;
+}
 
 async function status(path) {
   try {
-    const r = await fetch(BASE + path, { redirect: 'manual' });
-    return r.status;
+    return (await fetch(BASE + path, { redirect: 'manual' })).status;
   } catch (e) {
     return `ERR(${e.message})`;
   }
@@ -41,52 +51,68 @@ const home = await status('/');
 console.log(`  GET /            ${home}   (after ${elapsed()})\n`);
 ok(home === 200, 'the student page loads');
 
+// ---------- locks ----------
 ok((await status('/present')) === 401, '/present without a key is refused');
 ok((await status('/present.html')) === 404, '/present.html is not fetchable directly');
+ok((await status('/sessions.html')) === 404, '/sessions.html is not fetchable directly');
 ok((await status('/api/state')) === 401, '/api/state without a key is refused');
+ok((await status('/api/sessions')) === 401, '/api/sessions without a key is refused');
 
-// The key in both forms: raw (pasted into the address bar) and percent-encoded
-// (what the dashboard's own JavaScript builds before opening the socket).
-const forms = [
-  ['raw', KEY],
-  ['percent-encoded', encodeURIComponent(KEY)],
-];
-let stateJson = null;
-for (const [label, k] of forms) {
-  const code = await status(`/api/state?key=${k}`);
-  ok(code === 200, `/api/state with the ${label} key -> 200 (got ${code})`);
-  if (code === 200 && !stateJson) {
-    stateJson = await (await fetch(`${BASE}/api/state?key=${k}`)).json();
-  }
-}
-if (stateJson) {
-  console.log(`  joinUrl  ${stateJson.joinUrl}`);
-  console.log(`  slides   ${stateJson.slideCount}`);
-  console.log(`  students ${stateJson.students}`);
-  console.log(`  enabled  ${stateJson.enabled}`);
-  ok(stateJson.joinUrl === `${BASE}/`, 'the QR / join URL points at the public address');
-  ok(stateJson.slideCount > 0, `the deployed deck has slides (${stateJson.slideCount})`);
-}
-
-// The DEPLOYED page's own key parsing — this is what reported "Not authorised".
+// ---------- a temporary session ----------
+let SESSION = '';
+let tempCode = '';
 try {
-  const html = await (await fetch(`${BASE}/present?key=${KEY}`)).text();
-  const block = /\/\/ >>> keyFromSearch([\s\S]*?)\/\/ <<< keyFromSearch/.exec(html);
-  const fnSrc = block && /function keyFromSearch\(search\)[\s\S]*?\n\s*\}/.exec(block[1]);
+  const made = await (await fetch(url('/api/sessions'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'verify (temporary)' }),
+  })).json();
+  tempCode = made.code || '';
+  SESSION = tempCode;
+  ok(/^[A-Z0-9]{6}$/.test(tempCode), `created a temporary session (${tempCode})`);
+  ok((await status(`/s/${tempCode}`)) === 200, 'the session link serves the student page');
+} catch (e) {
+  ok(false, `could not create a session: ${e.message}`);
+}
+
+if (SESSION) {
+  const snapshot = await (await fetch(url('/api/state', { s: SESSION }))).json();
+  console.log(`  joinUrl  ${snapshot.joinUrl}`);
+  console.log(`  slides   ${snapshot.slideCount}`);
+  console.log(`  enabled  ${snapshot.enabled}`);
+  ok(snapshot.session && snapshot.session.code === SESSION, 'the snapshot names its session');
+  ok(/\/s\/[A-Z0-9]{6}$/.test(snapshot.joinUrl || ''), 'the QR / join URL is the session link');
+  ok(snapshot.slideCount > 0, `the deployed deck has slides (${snapshot.slideCount})`);
+  ok((await status(`/api/state?key=${KEY}&s=${SESSION}`)) === 200, '/api/state with the raw key is served');
+  ok(
+    (await status(`/api/state?key=${encodeURIComponent(KEY)}&s=${SESSION}`)) === 200,
+    '/api/state with a percent-encoded key is served too',
+  );
+  ok((await status(`/api/state?key=${KEY}&s=ZZZZZZ`)) === 404, 'an unknown session is refused');
+
+  const qr = await fetch(url('/api/qr.png', { s: SESSION }));
+  ok(qr.status === 200 && String(qr.headers.get('content-type')).includes('image/png'), `a session QR is a PNG (${qr.status})`);
+  const qrPage = await fetch(url('/qr', { s: SESSION }));
+  ok(qrPage.status === 200, 'the full-screen join page is served');
+}
+
+// ---------- the dashboard page parses the key correctly ----------
+try {
+  const html = await (await fetch(url('/present', { s: SESSION }))).text();
+  const block = /\/\/ >>> paramFromSearch([\s\S]*?)\/\/ <<< paramFromSearch/.exec(html);
+  const fnSrc = block && /function paramFromSearch\(search, name\)[\s\S]*?\n\s*\}/.exec(block[1]);
   if (!fnSrc) {
-    ok(false, 'could not find keyFromSearch in the deployed dashboard page');
+    ok(false, 'could not find paramFromSearch in the deployed dashboard page');
   } else {
-    const keyFromSearch = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
-    ok(keyFromSearch(`?key=${KEY}`) === KEY, "the deployed page keeps '+' in the key");
+    const param = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
+    ok(param(`?key=${KEY}`, 'key') === KEY, "the deployed page keeps '+' in the key");
+    ok(param(`?s=${SESSION}`, 's') === SESSION, 'and reads the session code');
   }
 } catch (e) {
   ok(false, `deployed page check failed: ${e.message}`);
 }
 
-const qr = await fetch(`${BASE}/api/qr.png`);
-ok(qr.status === 200 && String(qr.headers.get('content-type')).includes('image/png'), `qr.png is served as a PNG (${qr.status})`);
-
-// ---- WebSocket ----
+// ---------- WebSocket ----------
 function sock(query) {
   const ws = new WebSocket(`${BASE.replace(/^http/, 'ws')}/ws${query}`);
   const msgs = [];
@@ -108,7 +134,7 @@ async function waitFor(msgs, pred, ms = 8000) {
   while (Date.now() < end) {
     const hit = msgs.find(pred);
     if (hit) return hit;
-    await new Promise((r) => setTimeout(r, 60));
+    await sleep(60);
   }
   return null;
 }
@@ -116,20 +142,24 @@ async function waitFor(msgs, pred, ms = 8000) {
 console.log('');
 const anon = sock('');
 await anon.open();
-anon.send({ type: 'join', role: 'presenter' });
+anon.send({ type: 'join', role: 'presenter', session: SESSION || 'AAAAAA' });
 ok(!!(await waitFor(anon.msgs, (m) => m.type === 'error')), 'an unknown socket cannot become the presenter');
 ok(!anon.msgs.some((m) => m.type === 'state' && 'counts' in m), 'and it never receives dashboard data');
 
-// Both key forms on the socket too: the raw one a browser sends, and the
-// percent-encoded one the dashboard page builds. The second is the one that
-// produced "Not authorised".
-for (const [label, k] of forms) {
+for (const [label, k] of [['raw', KEY], ['percent-encoded', encodeURIComponent(KEY)]]) {
   const c = sock(`?key=${k}`);
   await c.open();
-  c.send({ type: 'join', role: 'presenter' });
+  c.send({ type: 'join', role: 'presenter', session: SESSION });
   const got = await waitFor(c.msgs, (m) => m.type === 'state' && 'counts' in m);
   ok(!!got, `presenter socket with the ${label} key works`);
   try { c.ws.close(); } catch { /* ignore */ }
+}
+
+// ---------- clean up the temporary session ----------
+if (tempCode) {
+  const del = await fetch(url(`/api/sessions/${tempCode}`), { method: 'DELETE' });
+  ok(del.status === 200, 'the temporary session is deleted again');
+  ok((await status(`/api/state?key=${KEY}&s=${tempCode}`)) === 404, 'and is gone');
 }
 
 try { anon.ws.close(); } catch { /* ignore */ }

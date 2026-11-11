@@ -1,16 +1,18 @@
-# Lab Feedback Meter
+# CS 2200 Lab Feedback Meter
 
 An anonymous, per-slide feedback meter for live labs and lectures.
 
 Students open one URL on their phone and tap a single button when something
-doesn't make sense. You see the percentage confused **on each slide** in real
-time — and nothing that identifies who tapped.
+doesn't make sense. You see the percentage confused for the current slide in
+real time — and nothing that identifies who tapped.
 
 - **Student side:** two choices — **Understood** or **Confused** — plus an optional
   anonymous note. Dark, low-glare UI so a phone screen doesn't stand out in a
   dim lab.
-- **Presenter side:** live `% confused` per slide, a per-slide bar split into
-  understood/confused, and the notes.
+- **Presenter side:** live `% confused` for the slide, and the notes students chose
+  to write.
+- **Sessions:** several TAs can each run their own session, with its own student
+  link, QR code and responses. See [Sessions](#sessions).
 - Aggregates only. No names, ever.
 
 ---
@@ -18,13 +20,36 @@ time — and nothing that identifies who tapped.
 ## How it works
 
 ```
-student phone ──tap──► server ──WebSocket──► presenter dashboard
-                        │
-                     one counter per slide
+student phone ──tap──► server ──WebSocket──► that session's dashboard
+   /s/ABC123             │
+                    one counter per slide,
+                    kept per session
 ```
 
 The app also presents your slides, so the "current slide" is a single source of
-truth: when you advance, everyone's meter follows.
+truth: when you advance, that session's meter follows.
+
+---
+
+## Sessions
+
+Different TAs can run different sessions at the same time without seeing each
+other's responses.
+
+- `/present` lists the sessions and lets you **create** one — give it a name like
+  "Mon 2pm lab" — or **delete** an old one.
+- Opening a session takes you to its dashboard. Its student link is **`/s/CODE`**,
+  and that is what the QR code and the full-screen join page point at.
+- Students never type a code: they scan the QR, and the code travels in the URL.
+  A link with no code shows them "This link has no session".
+- Each session keeps its **own** slide position, poll on/off, responses and notes.
+- The **slide deck is shared** by every session. Uploading a new deck therefore
+  resets *all* sessions, because the slide numbering just changed.
+- Sessions nobody has touched for **7 days** are removed automatically. Deleting
+  one from the chooser drops its responses immediately.
+
+The session's name shows in the dashboard's app bar; click it to return to the
+chooser.
 
 ---
 
@@ -65,7 +90,18 @@ npm start
 For a real class you need a **public URL** so phones can reach it — see
 [Deploy](#deploy) below.
 
-### 3. Rehearse (optional)
+### 3. Create a session and load your deck
+
+Open the dashboard (`/present`) and **create a session** — that is what gives you
+a student link and QR code. Then click **Upload deck** in the app bar and pick
+your PDF (from Google Slides: *File → Download → PDF Document*). The dashboard
+reports progress, then how many slides it loaded.
+
+> **Re-upload each class.** On a host with an ephemeral disk the uploaded deck is
+> lost when the instance restarts, so the app falls back to whatever is committed
+> in `./slides`. The dashboard says "No slides loaded" when that happens.
+
+### 4. Rehearse (optional)
 
 Simulate a class of 14 students, 5 of them confused, to check the dashboard:
 
@@ -169,7 +205,7 @@ both `+` and `=`.
   (students every 30s, the dashboard every 60s) and Render counts WebSocket
   messages as traffic — so a class in progress will not be interrupted. The only
   gap is *before* anyone connects, which the point above covers.
-- **Sessions don't survive a restart.** The free plan's disk is wiped, so a cold
+- **Live state doesn't survive a restart.** The free plan's disk is wiped, so a cold
   start means an empty session — fine if you start fresh each class.
 - $7/month removes both.
 
@@ -183,11 +219,14 @@ Everything else is locked to your key.
 | | Without the key | With `?key=` |
 |---|---|---|
 | Student page `/` | open | open |
+| Session link `/s/CODE` | open — this *is* the student link | open |
 | Slide images `/slides/*` | open (students need them) | open |
+| Join QR page `/qr` | open (prints no URL) | open |
 | Dashboard page `/present` | **401** | served |
+| Session list `/api/sessions` | **401** | served |
 | Session data `/api/state` | **401** | served |
 | WebSocket — presenter role | **refused, socket closed** | full control |
-| WebSocket — student role | open | open |
+| WebSocket — student role | open, for a real session | open |
 
 The key is checked in **three** places, because the dashboard needs all three:
 the page, the `/api/state` JSON, and the **WebSocket** itself. The presenter file
@@ -247,17 +286,21 @@ only in the lab. Say the word if you want it.
 lab-feedback-meter/
 ├── server.js              Express + WebSocket server (all the logic)
 ├── public/                served to everyone
-│   ├── index.html         student page
+│   ├── index.html         student page (also served at /s/CODE)
+│   ├── qr.html            full-screen join QR for a projector
 │   └── style.css
-├── private/
-│   ├── present.html       dashboard — only via the key-checked route
-│   └── present.css        dashboard styling (light theme)
+├── private/               only reachable through key-checked routes
+│   ├── sessions.html      session chooser
+│   ├── present.html       one session's dashboard
+│   └── present.css        dashboard styling (dark + light)
 ├── scripts/
 │   └── import-slides.mjs  PDF → ./slides images
-├── slides/                your deck as images (001.png, 002.png, …)
-├── data/                  saved session state (git-ignored)
+├── slides/                the shared deck as images (001.png, 002.png, …)
+├── data/                  saved sessions (git-ignored)
 ├── test-e2e.mjs           counting behaviour            (npm test)
 ├── test-auth.mjs          who-can-access checks         (npm run test:auth)
+├── test-upload.mjs        deck upload checks            (npm run test:upload)
+├── verify-live.mjs        check a live deployment       (npm run verify)
 ├── render.yaml            Render blueprint
 ├── Dockerfile
 └── .dockerignore
@@ -270,4 +313,5 @@ lab-feedback-meter/
 | `PORT` | `3000` | HTTP port |
 | `PRESENTER_KEY` | *(none)* | **Set this when hosting.** Locks the dashboard page, the state API and the presenter socket to `?key=…` |
 | `PUBLIC_URL` | *(derived)* | Override the URL used in the QR code |
-| `DATA_DIR` | `./data` | Where the saved session lives (keeps two instances separate) |
+| `DATA_DIR` | `./data` | Where saved sessions live (keeps two instances separate) |
+| `SLIDES_DIR` | `./slides` | Where the shared deck lives (point it at a disk if you add one) |
