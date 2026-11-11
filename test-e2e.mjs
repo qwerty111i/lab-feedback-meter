@@ -176,6 +176,13 @@ try {
   ok(s10.comments.length === 0, 'reset clears comments');
   ok(s10.counts.every((x) => x.confused === 0 && x.ok === 0), 'reset clears all responses');
 
+  // A presenter heartbeat keeps a free host awake and must disturb nothing.
+  p.send({ type: 'heartbeat' });
+  a.send({ type: 'respond', value: 'ok' });
+  const hb = await p.wait((m) => m.type === 'state' && m.current.ok === 1);
+  ok(hb.current.ok === 1, 'a presenter heartbeat is harmless and updates keep flowing');
+  a.send({ type: 'respond', value: null });
+
   // Feedback on/off, for intro slides.
   ok(s0.enabled === true, 'feedback starts switched on');
 

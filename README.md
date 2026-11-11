@@ -149,6 +149,10 @@ Fly, Railway, or a server of your own.
 
 - **It sleeps.** After ~15 minutes idle the service spins down and the first
   request takes 30–60s. Open your dashboard a few minutes before class.
+- **While anyone has a page open, it stays awake.** Both pages send a heartbeat
+  (students every 30s, the dashboard every 60s) and Render counts WebSocket
+  messages as traffic — so a class in progress will not be interrupted. The only
+  gap is *before* anyone connects, which the point above covers.
 - **Sessions don't survive a restart.** The free plan's disk is wiped, so a cold
   start means an empty session — fine if you start fresh each class.
 - $7/month removes both.
