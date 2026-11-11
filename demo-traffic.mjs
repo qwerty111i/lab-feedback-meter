@@ -12,9 +12,9 @@ const BASE = process.env.DEMO_URL || `http://127.0.0.1:${process.env.PORT || 300
 const KEY = process.env.PRESENTER_KEY || '';
 const keyed = (path) => `${BASE}${path}${KEY ? `?key=${encodeURIComponent(KEY)}` : ''}`;
 
-const CONFUSED = 5;
-const UNDERSTOOD = 6;
-const TOTAL = 14; // the rest stay silent
+const TOTAL = 14;
+// Ratings 1-5 for the first 11 students; the rest stay silent.
+const RATINGS = [1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5];
 
 const confusedNotes = [
   'the pipeline diagram — which stage is which?',
@@ -51,10 +51,8 @@ for (let i = 0; i < TOTAL; i++) {
 
 setTimeout(() => {
   const send = (i, msg) => { if (sockets[i]?.readyState === 1) sockets[i].send(JSON.stringify(msg)); };
-  for (let i = 0; i < CONFUSED; i++) send(i, { type: 'respond', value: 'confused' });
-  for (let i = CONFUSED; i < CONFUSED + UNDERSTOOD; i++) send(i, { type: 'respond', value: 'ok' });
-  confusedNotes.forEach((text, i) => send(i, { type: 'respond', value: 'confused', comment: text }));
-  send(CONFUSED, { type: 'respond', value: 'ok', comment: 'the worked example helped' });
+  RATINGS.forEach((value, i) => send(i, { type: 'respond', value }));
+  confusedNotes.forEach((text, i) => send(i, { type: 'respond', value: RATINGS[i], comment: text }));
 }, 900);
 
 setInterval(() => {

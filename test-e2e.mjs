@@ -113,42 +113,43 @@ try {
   const slideCount = s0.slideCount;
   ok(slideCount >= 1, `deck has slides (found ${slideCount})`);
   ok(s0.files.length === slideCount, 'presenter receives one filename per slide');
-  ok(typeof s0.counts[0] === 'object' && 'confused' in s0.counts[0], 'per-slide counts carry ok/confused');
+  ok(typeof s0.counts[0] === 'object' && Array.isArray(s0.counts[0].dist) && s0.counts[0].dist.length === 5, 'per-slide counts carry a 5-bucket distribution');
 
   ok(/^https?:\/\/.+\/s\/[A-Z0-9]+\/?$/.test(s0.joinUrl || ''), `joinUrl is the session link: ${s0.joinUrl}`);
   ok(!!s0.session && s0.session.code === SESSION, 'the snapshot names its session');
 
   // One confused out of two present.
-  a.send({ type: 'respond', value: 'confused' });
+  a.send({ type: 'respond', value: 1 });
   const s1 = await p.wait((m) => m.type === 'state' && m.current.confused === 1);
   ok(s1.current.pct === 50, `1 of 2 confused = 50% (got ${s1.current.pct})`);
   ok(s1.current.alert === false, 'no alert with only 2 students (threshold is 3)');
 
   // "Understood" is counted separately and does not move the confused %.
-  b.send({ type: 'respond', value: 'ok' });
-  const s2 = await p.wait((m) => m.type === 'state' && m.current.ok === 1);
-  ok(s2.current.confused === 1 && s2.current.ok === 1, 'understood and confused are tracked separately');
+  b.send({ type: 'respond', value: 5 });
+  const s2 = await p.wait((m) => m.type === 'state' && m.current.responded === 2);
+  ok(s2.current.confused === 1 && s2.current.dist[4] === 1 && s2.current.dist[0] === 1, 'a 1 and a 5 land in different buckets');
+  ok(s2.current.avg === 3, `average of 1 and 5 is 3 (got ${s2.current.avg})`);
   ok(s2.current.responded === 2, `responded = 2 (got ${s2.current.responded})`);
   ok(s2.current.pct === 50, `% confused is confused ÷ present, unchanged by "understood" (got ${s2.current.pct})`);
-  ok(s2.counts[0].ok === 1 && s2.counts[0].confused === 1, 'per-slide tally carries both values');
+  ok(s2.counts[0].avg === 3 && s2.counts[0].responded === 2, 'per-slide tally carries the average');
 
   // A note, and switching sides.
-  a.send({ type: 'respond', value: 'confused', comment: 'stuck on step 3' });
+  a.send({ type: 'respond', value: 1, comment: 'stuck on step 3' });
   const s3 = await p.wait((m) => m.type === 'state' && m.comments.length === 1);
   ok(s3.comments[0].text === 'stuck on step 3', 'comment text captured');
   ok(s3.comments[0].slide === 0, 'comment tagged to slide 1');
 
-  a.send({ type: 'respond', value: 'ok' });
+  a.send({ type: 'respond', value: 5 });
   const s4 = await p.wait((m) => m.type === 'state' && m.current.confused === 0);
-  ok(s4.current.ok === 2, 'switching from confused to understood moves the student between tallies');
-  a.send({ type: 'respond', value: 'confused' });
+  ok(s4.current.dist[4] === 2, 'changing a rating moves the student between buckets');
+  a.send({ type: 'respond', value: 1 });
   await p.wait((m) => m.type === 'state' && m.current.confused === 1);
 
   // Clearing.
   b.send({ type: 'respond', value: null });
-  const s5 = await p.wait((m) => m.type === 'state' && m.current.ok === 0);
+  const s5 = await p.wait((m) => m.type === 'state' && m.current.dist[4] === 0);
   ok(s5.current.responded === 1, 'clearing a response removes it (one response left)');
-  b.send({ type: 'respond', value: 'confused' });
+  b.send({ type: 'respond', value: 1 });
   await p.wait((m) => m.type === 'state' && m.current.confused === 2);
 
   // A third student makes 3, so the alert can fire.
@@ -157,12 +158,12 @@ try {
   c.send({ type: 'join', role: 'student', token: 'tok-C', session: SESSION });
   const s6 = await p.wait((m) => m.type === 'state' && m.students >= 3 && m.current.confused === 2);
   ok(s6.current.pct === 67, `2 of 3 = 67% (got ${s6.current.pct})`);
-  c.send({ type: 'respond', value: 'confused' });
+  c.send({ type: 'respond', value: 1 });
   const s7 = await p.wait((m) => m.type === 'state' && m.current.confused === 3);
   ok(s7.current.alert === true, 'alert fires at 3 students / 100%');
 
   const before = s7.current.confused;
-  b.send({ type: 'respond', value: 'confused' });
+  b.send({ type: 'respond', value: 1 });
   await sleep(200);
   ok(p.last('state').current.confused === before, 'repeating the same response is not double-counted');
 
@@ -183,16 +184,37 @@ try {
   ok(!('counts' in a.last('state')), 'student state does not leak counts');
 
   p.send({ type: 'reset' });
-  const s10 = await p.wait((m) => m.type === 'state' && m.slide === 0 && m.counts.every((x) => x.confused === 0 && x.ok === 0));
+  const s10 = await p.wait((m) => m.type === 'state' && m.slide === 0 && m.counts.every((x) => x.responded === 0));
   ok(s10.comments.length === 0, 'reset clears comments');
-  ok(s10.counts.every((x) => x.confused === 0 && x.ok === 0), 'reset clears all responses');
+  ok(s10.counts.every((x) => x.responded === 0 && x.avg === null), 'reset clears all responses');
 
   // A presenter heartbeat keeps a free host awake and must disturb nothing.
   p.send({ type: 'heartbeat' });
-  a.send({ type: 'respond', value: 'ok' });
-  const hb = await p.wait((m) => m.type === 'state' && m.current.ok === 1);
-  ok(hb.current.ok === 1, 'a presenter heartbeat is harmless and updates keep flowing');
+  a.send({ type: 'respond', value: 5 });
+  const hb = await p.wait((m) => m.type === 'state' && m.current.dist[4] === 1);
+  ok(hb.current.dist[4] === 1, 'a presenter heartbeat is harmless and updates keep flowing');
   a.send({ type: 'respond', value: null });
+
+  // The 1-5 scale: every point lands in its own bucket; junk is rejected.
+  for (const v of [1, 2, 3, 4, 5]) {
+    a.send({ type: 'respond', value: v });
+    const st = await p.wait((m) => m.type === 'state' && m.current.dist[v - 1] === 1);
+    ok(st.current.avg === v && st.current.responded === 1, `rating ${v} is recorded in bucket ${v}`);
+  }
+  a.send({ type: 'respond', value: 3 });
+  await p.wait((m) => m.type === 'state' && m.current.dist[2] === 1);
+  a.send({ type: 'respond', value: 6 }); // out of range -> treated as a clear
+  const bad6 = await p.wait((m) => m.type === 'state' && m.current.responded === 0);
+  ok(bad6.current.responded === 0, 'an out-of-range rating is not recorded');
+  a.send({ type: 'respond', value: 3 });
+  await p.wait((m) => m.type === 'state' && m.current.responded === 1);
+  a.send({ type: 'respond', value: 'banana' });
+  await p.wait((m) => m.type === 'state' && m.current.responded === 0);
+  a.send({ type: 'respond', value: 3.5 });
+  await sleep(200);
+  ok(p.last('state').current.responded === 0, 'a fractional rating is not recorded');
+  a.send({ type: 'respond', value: null });
+  ok(s0.scaleMax === 5, 'the snapshot advertises the scale');
 
   // Feedback on/off, for intro slides.
   ok(s0.enabled === true, 'feedback starts switched on');
@@ -200,13 +222,13 @@ try {
   p.send({ type: 'set-enabled', enabled: false });
   const off = await a.wait((m) => m.type === 'state' && m.enabled === false);
   ok(off.enabled === false, 'students are told when the question is switched off');
-  a.send({ type: 'respond', value: 'confused' });
+  a.send({ type: 'respond', value: 1 });
   await sleep(300);
   ok(p.last('state').current.confused === 0, 'taps are ignored while feedback is off');
 
   p.send({ type: 'set-enabled', enabled: true });
   await p.wait((m) => m.type === 'state' && m.enabled === true);
-  a.send({ type: 'respond', value: 'confused' });
+  a.send({ type: 'respond', value: 1 });
   const back = await p.wait((m) => m.type === 'state' && m.current.confused === 1);
   ok(back.current.confused === 1, 'taps count again once feedback is switched back on');
 

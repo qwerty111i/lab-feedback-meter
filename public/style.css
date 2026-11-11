@@ -64,9 +64,9 @@ body.student .panel {
 
 /* The two choices are the whole app: they fill the screen and take a whole
    thumb, so there is nothing small to aim at. */
-.choices { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 300px; }
+.choices { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 340px; }
 .choice {
-  position: relative; flex: 1; min-height: 108px; overflow: hidden;
+  position: relative; flex: 1; min-height: 64px; overflow: hidden;
   padding: 18px 20px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -74,7 +74,15 @@ body.student .panel {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   transition: background .15s ease, border-color .15s ease;
 }
-.choice .label { font-size: clamp(22px, 7.5vw, 30px); font-weight: 600; letter-spacing: -0.01em; }
+.choice { flex-direction: row; justify-content: flex-start; gap: 16px; min-height: 64px; padding: 10px 18px; }
+.choice .num {
+  flex: none; width: 40px; height: 40px; border-radius: 50%;
+  display: grid; place-items: center;
+  border: 1px solid var(--line-2); color: var(--dim);
+  font-size: 18px; font-weight: 600;
+}
+.choice .text { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; }
+.choice .label { font-size: clamp(19px, 6vw, 24px); font-weight: 600; letter-spacing: -0.01em; }
 .choice .caption {
   font: 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase;
   color: var(--dim-2);
@@ -86,16 +94,18 @@ body.student .panel {
 .choice:hover { border-color: var(--line-2); }
 
 /* A selection is marked by a thin edge and a slight tint, not a colour flip:
-   a glance at a neighbour's phone should reveal as little as possible. */
-.choice.ok[aria-pressed="true"] { background: var(--ok-bg); border-color: var(--ok-line); }
-.choice.ok[aria-pressed="true"]::before { width: 3px; background: var(--ok); }
-.choice.ok[aria-pressed="true"] .caption { color: var(--ok); }
+   a glance at a neighbour's phone should reveal as little as possible.
+   Low ratings (1-2) take the amber tint, high (4-5) the green; 3 stays neutral. */
+.choice[aria-pressed="true"]::before { width: 3px; background: var(--dim); }
+.choice[aria-pressed="true"] .num { color: var(--text); border-color: var(--dim); }
+.choice.r1[aria-pressed="true"], .choice.r2[aria-pressed="true"] { background: var(--bad-bg); border-color: var(--bad-line); }
+.choice.r1[aria-pressed="true"]::before, .choice.r2[aria-pressed="true"]::before { background: var(--bad); }
+.choice.r1[aria-pressed="true"] .num, .choice.r2[aria-pressed="true"] .num { border-color: var(--bad); color: var(--bad); }
+.choice.r4[aria-pressed="true"], .choice.r5[aria-pressed="true"] { background: var(--ok-bg); border-color: var(--ok-line); }
+.choice.r4[aria-pressed="true"]::before, .choice.r5[aria-pressed="true"]::before { background: var(--ok); }
+.choice.r4[aria-pressed="true"] .num, .choice.r5[aria-pressed="true"] .num { border-color: var(--ok); color: var(--ok); }
 
-.choice.bad[aria-pressed="true"] { background: var(--bad-bg); border-color: var(--bad-line); }
-.choice.bad[aria-pressed="true"]::before { width: 3px; background: var(--bad); }
-.choice.bad[aria-pressed="true"] .caption { color: var(--bad); }
-
-/* The optional note belongs to "Confused" only, nested under the choice. */
+/* The optional note belongs to low ratings only, nested under the choices. */
 .note {
   margin-left: 14px; padding-left: 14px;
   border-left: 2px solid var(--line);

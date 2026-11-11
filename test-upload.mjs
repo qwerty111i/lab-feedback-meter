@@ -119,7 +119,7 @@ try {
   await new Promise((res) => student.on('open', res));
   student.send(JSON.stringify({ type: 'join', role: 'student', token: 'tok-up', session: SESSION }));
   await sleep(250);
-  student.send(JSON.stringify({ type: 'respond', value: 'confused' }));
+  student.send(JSON.stringify({ type: 'respond', value: 1 }));
   await sleep(250);
   ok((await state()).current.confused === 1, 'a student response registers before the upload');
 
@@ -127,7 +127,7 @@ try {
   await new Promise((res) => other.on('open', res));
   other.send(JSON.stringify({ type: 'join', role: 'student', token: 'tok-up2', session: SESSION_B }));
   await sleep(250);
-  other.send(JSON.stringify({ type: 'respond', value: 'confused' }));
+  other.send(JSON.stringify({ type: 'respond', value: 1 }));
   await sleep(250);
   ok((await state(SESSION_B)).current.confused === 1, 'the other session keeps its own responses');
 

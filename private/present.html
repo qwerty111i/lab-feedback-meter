@@ -59,15 +59,23 @@
     <aside class="side">
       <section class="card" id="confblock">
         <div class="cardhead">
-          <h2>Confused on this slide</h2>
-          <span class="hint" id="detail">0 of 0 present</span>
+          <h2>Understanding on this slide</h2>
+          <span class="hint" id="detail">0 of 0 present responded</span>
         </div>
-        <div class="readout"><span class="big" id="pctBig">0<i>%</i></span></div>
-        <div class="meter"><i class="ok" id="mOk"></i><i class="bad" id="mBad"></i></div>
-        <div class="legend">
-          <span><i class="sw ok"></i>Understood</span>
-          <span><i class="sw bad"></i>Confused</span>
+        <div class="readout"><span class="big" id="avgBig">&ndash;<i>/5</i></span><span class="struggle" id="struggle"></span></div>
+        <div class="dist" id="dist" role="img" aria-label="Distribution of ratings"></div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead">
+          <h2>Understanding by slide</h2>
+          <span class="hint">average rating &middot; click to jump</span>
         </div>
+        <div class="chartwrap" id="chartwrap">
+          <svg id="chart" viewBox="0 0 352 150" role="img" aria-label="Average understanding for each slide"></svg>
+          <div class="tip" id="tip" hidden></div>
+        </div>
+        <p class="hintline" id="chartnote"></p>
       </section>
 
       <section class="card">
@@ -166,13 +174,17 @@
 
       const hot = !!s.current.alert;
       $('confblock').classList.toggle('hot', hot);
-      $('pctBig').classList.toggle('hot', hot);
-      $('pctBig').innerHTML = `${s.current.pct}<i>%</i>`;
-      $('detail').textContent = `${s.current.confused} of ${s.students} present · ${s.current.responded} responded`;
+      $('avgBig').classList.toggle('hot', hot);
+      const avg = s.current.avg;
+      $('avgBig').innerHTML = `${avg == null ? '&ndash;' : avg.toFixed(1)}<i>/${s.scaleMax}</i>`;
+      $('struggle').textContent = s.current.confused
+        ? `${s.current.pct}% struggling (rated 1–2)`
+        : '';
+      $('struggle').classList.toggle('hot', hot);
+      $('detail').textContent = `${s.current.responded} of ${s.students} present responded`;
 
-      const denom = s.students || 1;
-      $('mOk').style.width = `${(s.current.ok / denom) * 100}%`;
-      $('mBad').style.width = `${(s.current.confused / denom) * 100}%`;
+      renderDist(s);
+      renderChart(s);
 
       const img = $('slide'), empty = $('empty');
       if (s.files && s.files.length) {
@@ -184,6 +196,107 @@
       }
 
       renderNotes(s);
+    }
+
+    const SVGNS = 'http://www.w3.org/2000/svg';
+    function el(name, attrs, parent) {
+      const e = document.createElementNS(SVGNS, name);
+      for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+      if (parent) parent.appendChild(e);
+      return e;
+    }
+    const RATING_WORDS = ['Lost', 'Shaky', 'Okay', 'Good', 'Got it'];
+
+    // How the room split on this slide: one bar per rating, labelled with its count.
+    function renderDist(s) {
+      const box = $('dist');
+      const dist = s.current.dist;
+      const max = Math.max(1, ...dist);
+      box.innerHTML = '';
+      box.setAttribute('aria-label', 'Ratings: ' + dist.map((n, i) => `${i + 1}: ${n}`).join(', '));
+      dist.forEach((n, i) => {
+        const col = document.createElement('div');
+        col.className = 'dcol r' + (i + 1);
+        col.title = `${n} rated ${i + 1} (${RATING_WORDS[i] || ''})`;
+        const cnt = document.createElement('span');
+        cnt.className = 'dcount';
+        cnt.textContent = n;
+        const track = document.createElement('div');
+        track.className = 'dtrack';
+        const bar = document.createElement('i');
+        bar.style.height = `${(n / max) * 100}%`;
+        track.appendChild(bar);
+        const lab = document.createElement('span');
+        lab.className = 'dlabel';
+        lab.textContent = i + 1;
+        col.append(cnt, track, lab);
+        box.appendChild(col);
+      });
+    }
+
+    // Average rating per slide, in deck order: where did the room get lost?
+    // Single series, so no legend; the card title names it. Slides nobody rated
+    // leave a gap rather than a made-up zero.
+    function renderChart(s) {
+      const svg = $('chart');
+      const tip = $('tip');
+      const n = s.slideCount;
+      const W = 352, H = 150, L = 22, R = 8, T = 8, B = 22;
+      const max = s.scaleMax;
+      svg.innerHTML = '';
+      tip.hidden = true;
+      const rated = s.counts.filter((c) => c.avg != null).length;
+      $('chartnote').textContent = !n ? '' : rated ? '' : 'No ratings yet — the line fills in as you move through the deck.';
+      if (!n) return;
+
+      const x = (i) => (n === 1 ? (L + W - R) / 2 : L + (i / (n - 1)) * (W - L - R));
+      const y = (v) => T + (1 - (v - 1) / (max - 1)) * (H - T - B);
+
+      // recessive grid + y labels
+      for (const v of [1, 2, 3, 4, 5].filter((v) => v <= max)) {
+        el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }, svg);
+        el('text', { x: L - 5, y: y(v) + 3.5, class: 'axis', 'text-anchor': 'end' }, svg).textContent = v;
+      }
+      // x labels: first, last, and the current slide
+      const marks = new Set([0, n - 1, s.slide]);
+      for (const i of marks) {
+        el('text', { x: x(i), y: H - 6, class: 'axis', 'text-anchor': i === 0 ? 'start' : i === n - 1 && i !== s.slide ? 'end' : 'middle' }, svg).textContent = i + 1;
+      }
+
+      // current-slide marker
+      el('line', { x1: x(s.slide), x2: x(s.slide), y1: T, y2: H - B, class: 'cur' }, svg);
+
+      // line segments between consecutive rated slides; lone points stay as dots
+      let d = '';
+      let pen = false;
+      s.counts.forEach((c, i) => {
+        if (c.avg == null) { pen = false; return; }
+        d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(c.avg).toFixed(1)} `;
+        pen = true;
+      });
+      if (d) el('path', { d, class: 'line' }, svg);
+      s.counts.forEach((c, i) => {
+        if (c.avg == null) return;
+        el('circle', { cx: x(i), cy: y(c.avg), r: i === s.slide ? 5 : 3.5, class: 'pt' + (i === s.slide ? ' now' : '') }, svg);
+      });
+
+      // hover/click targets: a full-height column per slide, wider than the mark
+      const colW = Math.max(6, (W - L - R) / Math.max(1, n - 1));
+      s.counts.forEach((c, i) => {
+        const hit = el('rect', { x: x(i) - colW / 2, y: T, width: colW, height: H - T - B, class: 'hit' }, svg);
+        hit.addEventListener('click', () => send({ type: 'goto', index: i }));
+        hit.addEventListener('mouseenter', () => {
+          tip.textContent = c.avg == null
+            ? `Slide ${i + 1} · no ratings`
+            : `Slide ${i + 1} · avg ${c.avg.toFixed(1)} · ${c.responded} rated · ${c.confused} struggling`;
+          tip.hidden = false;
+          const wrap = $('chartwrap').getBoundingClientRect();
+          const r = svg.getBoundingClientRect();
+          const px = (x(i) / W) * r.width + (r.left - wrap.left);
+          tip.style.left = `${Math.min(Math.max(px, 70), wrap.width - 70)}px`;
+        });
+        hit.addEventListener('mouseleave', () => { tip.hidden = true; });
+      });
     }
 
     function renderNotes(s) {

@@ -13,16 +13,28 @@
 </head>
 <body class="student">
   <main class="panel">
-    <p class="prompt" id="prompt">How was that slide?</p>
+    <p class="prompt" id="prompt">How well did you follow that slide?</p>
 
-    <div class="choices" id="choices">
-      <button class="choice ok" id="ok" aria-pressed="false">
-        <span class="label">Understood</span>
-        <span class="caption">it made sense</span>
+    <div class="choices" id="choices" role="group" aria-label="How well did you understand that slide?">
+      <button class="choice r1" data-v="1" aria-pressed="false">
+        <span class="num">1</span>
+        <span class="text"><span class="label">Lost</span><span class="caption">I'm not following</span></span>
       </button>
-      <button class="choice bad" id="bad" aria-pressed="false">
-        <span class="label">Confused</span>
-        <span class="caption">I'm not following</span>
+      <button class="choice r2" data-v="2" aria-pressed="false">
+        <span class="num">2</span>
+        <span class="text"><span class="label">Shaky</span><span class="caption">mostly unclear</span></span>
+      </button>
+      <button class="choice r3" data-v="3" aria-pressed="false">
+        <span class="num">3</span>
+        <span class="text"><span class="label">Okay</span><span class="caption">some of it clicked</span></span>
+      </button>
+      <button class="choice r4" data-v="4" aria-pressed="false">
+        <span class="num">4</span>
+        <span class="text"><span class="label">Good</span><span class="caption">mostly clear</span></span>
+      </button>
+      <button class="choice r5" data-v="5" aria-pressed="false">
+        <span class="num">5</span>
+        <span class="text"><span class="label">Got it</span><span class="caption">it made sense</span></span>
       </button>
     </div>
 
@@ -72,7 +84,7 @@
     let ws = null;
     let stopped = false;
     let currentSlide = 0;
-    let selected = null; // 'ok' | 'confused' | null
+    let selected = null; // 1..5 | null
     let enabled = true;  // TA-controlled: whether the choices are shown at all
 
     function connect() {
@@ -129,12 +141,14 @@
     }
 
     function paint() {
-      $('ok').setAttribute('aria-pressed', String(selected === 'ok'));
-      $('bad').setAttribute('aria-pressed', String(selected === 'confused'));
+      for (const b of document.querySelectorAll('.choice')) {
+        b.setAttribute('aria-pressed', String(Number(b.dataset.v) === selected));
+      }
     }
 
-    // The optional note is offered only for "Confused" — a note on "Understood"
-    // was just noise.
+    // The optional note is offered only for a low rating (1-2) — a note on
+    // "got it" was just noise.
+    const LOW = 2;
     function showNote() { $('note').hidden = false; }
     function hideNote() {
       $('note').hidden = true;
@@ -159,22 +173,23 @@
       }
       selected = value;
       paint();
-      if (value === 'confused') showNote();
+      if (value <= LOW) showNote();
       else hideNote();
       send({ type: 'respond', value });
     }
 
-    $('ok').addEventListener('click', () => choose('ok'));
-    $('bad').addEventListener('click', () => choose('confused'));
+    for (const b of document.querySelectorAll('.choice')) {
+      b.addEventListener('click', () => choose(Number(b.dataset.v)));
+    }
 
     $('send').addEventListener('click', () => {
       const text = $('comment').value.trim();
-      if (!text || selected !== 'confused') return;
-      send({ type: 'respond', value: 'confused', comment: text });
+      if (!text || !selected || selected > LOW) return;
+      send({ type: 'respond', value: selected, comment: text });
       $('comment').value = '';
       $('notelabel').textContent = 'Note sent.';
       setTimeout(() => {
-        if (selected === 'confused') $('notelabel').textContent = "What's unclear? (optional)";
+        if (selected && selected <= LOW) $('notelabel').textContent = "What's unclear? (optional)";
       }, 1600);
     });
 

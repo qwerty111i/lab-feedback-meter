@@ -2,15 +2,17 @@
 
 An anonymous, per-slide feedback meter for live labs and lectures.
 
-Students open one URL on their phone and tap a single button when something
-doesn't make sense. You see the percentage confused for the current slide in
-real time — and nothing that identifies who tapped.
+Students open one URL on their phone and rate how well they followed the
+current slide on a **1–5 scale**. You see the average, the spread, and a graph
+of understanding across the whole deck in real time — and nothing that
+identifies who tapped.
 
-- **Student side:** two choices — **Understood** or **Confused** — plus an optional
-  anonymous note. Dark, low-glare UI so a phone screen doesn't stand out in a
-  dim lab.
-- **Presenter side:** live `% confused` for the slide, and the notes students chose
-  to write.
+- **Student side:** five choices — **1 Lost · 2 Shaky · 3 Okay · 4 Good · 5 Got it** —
+  plus an optional anonymous note (offered for 1–2). Dark, low-glare UI so a
+  phone screen doesn't stand out in a dim lab.
+- **Presenter side:** the slide's average rating, a histogram of the room, a
+  per-slide line graph (click a point to jump there), and the notes students
+  chose to write.
 - **Sessions:** several TAs can each run their own session, with its own student
   link, QR code and responses. See [Sessions](#sessions).
 - Aggregates only. No names, ever.
@@ -103,7 +105,7 @@ reports progress, then how many slides it loaded.
 
 ### 4. Rehearse (optional)
 
-Simulate a class of 14 students, 5 of them confused, to check the dashboard:
+Simulate a class of 14 students (11 rating across 1–5, 3 silent) to check the dashboard:
 
 ```powershell
 npm run demo
@@ -136,13 +138,21 @@ signal honest and avoids everyone piling on because "others did".
 
 ### What the numbers mean
 
-- **`% confused`** = confused ÷ students *present*. That's the headline, and what
-  the amber readout watches (it turns amber past ~30% with 3+ students).
-- Each bar is split: **green = understood**, **amber = confused**, and the bar's
-  full width is everyone *present*. So a short bar means most of the room simply
-  hasn't answered — not that they're fine.
-- **`responded`** counts everyone who tapped either button, which is how you
-  tell a real signal apart from silence.
+- **Average (`x.x / 5`)** is the mean rating of students who answered on this slide.
+- **Histogram** shows how many students chose each rating. Amber = 1–2, grey = 3,
+  green = 4–5. A flat average can hide a split room (half 1s, half 5s) — the
+  histogram is how you tell.
+- **`% struggling`** = students who rated 1–2 ÷ students *present*. This drives the
+  amber alert (≥30% with 3+ students present).
+- **`responded`** counts everyone who rated, which is how you tell a real signal
+  apart from silence.
+- **Understanding by slide** plots each slide's average in deck order. Slides
+  nobody rated leave a gap rather than a zero. The dashed line marks the slide
+  you're on.
+
+The scale lives in `server.js` (`SCALE_MAX`, `STRUGGLING_MAX`); the student labels
+are in `public/index.html`. Sessions saved by the old two-button version load as
+5 (understood) and 1 (confused).
 
 ---
 
@@ -257,7 +267,7 @@ only in the lab. Say the word if you want it.
   identity, even by accident.
 - The student UI is dark and low-glare, and a selection is marked only by a thin
   edge and a slight tint — a glance at a neighbour's phone reveals little.
-- Students see their own choice and nothing else: never others' answers, never
+- Students see their own rating and nothing else: never others' answers, never
   the totals.
 - On Render's free plan, live state lives in memory and is cleared on restart.
   Nothing is written to disk there.
@@ -266,11 +276,11 @@ only in the lab. Say the word if you want it.
 
 ## Things to know
 
-- **Confusion is per slide.** If a student marks slide 4 and you advance, their
-  choice clears for slide 5 — they'd tap again if they're still lost.
+- **Ratings are per slide.** If a student rates slide 4 and you advance, their
+  choice clears for slide 5 — they'd rate again.
 - **"Present" counts idle phones.** Anyone seen in the last ~90 seconds counts as
   present, so a student who wandered off with the tab open inflates the
-  denominator and pushes the percentage *down*. If a slide reads suspiciously
+  denominator and pulls the struggling percentage *down*. If a slide reads suspiciously
   low, check `responded`: a big gap between present and responded usually means
   the room isn't answering, not that everyone's fine.
 - **Herd effects are real.** One press can invite others. Hiding the aggregate

@@ -39,7 +39,7 @@ const PRESENTER_KEY = process.env.PRESENTER_KEY || '';
 
 // A student counts as "present" if we've heard from them recently.
 const ACTIVE_WINDOW_MS = 90_000;
-// A slide earns your attention when this many students are confused...
+// A slide earns your attention when this many students are struggling (rated <= 2)...
 const ALERT_MIN_PCT = 30;
 const ALERT_MIN_STUDENTS = 3;
 // Sessions nobody has touched for this long are dropped.
@@ -49,7 +49,18 @@ const MAX_SLIDES = 600;
 const MAX_UPLOAD = '100mb';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
-const RESPONSES = new Set(['ok', 'confused']);
+// Understanding is a 1-5 rating: 1 = lost, 5 = got it.
+const SCALE_MAX = 5;
+// Ratings at or below this count as "struggling" (drives the alert).
+const STRUGGLING_MAX = 2;
+
+/** Normalise a rating from the wire or from disk; null if it isn't one.
+ *  Saved data from the old two-button version ('ok' / 'confused') is mapped to 5 / 1. */
+function toRating(v) {
+  if (v === 'ok') return SCALE_MAX;
+  if (v === 'confused') return 1;
+  return Number.isInteger(v) && v >= 1 && v <= SCALE_MAX ? v : null;
+}
 
 // No 0/O/1/I/L, so a code is never misread aloud.
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -113,7 +124,7 @@ function createSession(name) {
     name: clean || `Session ${sessions.size + 1}`,
     slide: 0,
     enabled: true,
-    // slide index -> Map<studentToken, 'ok' | 'confused'>
+    // slide index -> Map<studentToken, rating 1..SCALE_MAX>
     responses: new Map(),
     comments: [], // { slide, text, ts }
     students: new Map(), // token -> lastSeenMs
@@ -146,7 +157,10 @@ function loadSessions() {
       for (const [slide, m] of Object.entries(v.responses || {})) {
         if (!m || typeof m !== 'object') continue;
         const inner = new Map();
-        for (const [tok, val] of Object.entries(m)) if (RESPONSES.has(val)) inner.set(tok, val);
+        for (const [tok, val] of Object.entries(m)) {
+          const r = toRating(val);
+          if (r) inner.set(tok, r);
+        }
         if (inner.size) responses.set(Number(slide), inner);
       }
       sessions.set(code, {
@@ -205,16 +219,19 @@ function activeStudentCount(s) {
 
 function tally(s, slide) {
   const m = s.responses.get(slide);
-  let ok = 0;
-  let confused = 0;
-  if (m) for (const v of m.values()) v === 'confused' ? confused++ : ok++;
-  return { ok, confused, responded: ok + confused };
+  const dist = Array(SCALE_MAX).fill(0); // dist[0] = how many rated 1, ...
+  let sum = 0;
+  if (m) for (const v of m.values()) { dist[v - 1]++; sum += v; }
+  const responded = dist.reduce((a, b) => a + b, 0);
+  const confused = dist.slice(0, STRUGGLING_MAX).reduce((a, b) => a + b, 0);
+  const avg = responded ? Math.round((sum / responded) * 100) / 100 : null;
+  return { dist, responded, confused, avg };
 }
 
 function presenterSnapshot(s, req) {
   const total = activeStudentCount(s);
   const counts = slides.map((_, i) => tally(s, i));
-  const cur = counts[s.slide] ?? { ok: 0, confused: 0, responded: 0 };
+  const cur = counts[s.slide] ?? { dist: Array(SCALE_MAX).fill(0), confused: 0, responded: 0, avg: null };
   const pct = total > 0 ? Math.round((cur.confused / total) * 100) : 0;
   const alert = total >= ALERT_MIN_STUDENTS && pct >= ALERT_MIN_PCT;
   return {
@@ -223,6 +240,7 @@ function presenterSnapshot(s, req) {
     joinUrl: req ? sessionUrl(req, s.code) : undefined,
     slide: s.slide,
     enabled: s.enabled,
+    scaleMax: SCALE_MAX,
     slideCount: slides.length,
     files: slides,
     students: total,
@@ -233,7 +251,7 @@ function presenterSnapshot(s, req) {
 }
 
 function studentSnapshot(s) {
-  return { type: 'state', slide: s.slide, slideCount: slides.length, enabled: s.enabled };
+  return { type: 'state', slide: s.slide, slideCount: slides.length, enabled: s.enabled, scaleMax: SCALE_MAX };
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +577,8 @@ function handle(ws, raw) {
         m = new Map();
         s.responses.set(slide, m);
       }
-      if (RESPONSES.has(msg.value)) m.set(meta.token, msg.value);
+      const rating = toRating(msg.value);
+      if (rating) m.set(meta.token, rating);
       else m.delete(meta.token); // clear
       if (!m.size) s.responses.delete(slide);
 
