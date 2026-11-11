@@ -16,7 +16,11 @@ import { WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SLIDES_DIR = path.join(__dirname, 'slides');
+// Overridable so a host with a persistent disk — or a test — can point
+// somewhere else.
+const SLIDES_DIR = process.env.SLIDES_DIR
+  ? path.resolve(process.env.SLIDES_DIR)
+  : path.join(__dirname, 'slides');
 // DATA_DIR is overridable so a second instance can run against its own session.
 // The test suite uses this to stay isolated from a running server.
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
@@ -55,6 +59,7 @@ function listSlides() {
     .sort(naturalCompare);
 }
 
+fs.mkdirSync(SLIDES_DIR, { recursive: true });
 let slides = listSlides();
 
 // Pick up newly imported slides without a restart.
@@ -242,6 +247,79 @@ app.get('/api/qr.png', async (req, res) => {
     res.type('png').set('Cache-Control', 'no-store').send(buf);
   } catch {
     res.status(500).end();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Deck upload
+// ---------------------------------------------------------------------------
+
+const MAX_SLIDES = 600;
+const MAX_UPLOAD = '100mb';
+
+// Render a PDF into slide images, replacing whatever deck is loaded.
+//
+// NOTE: this writes to the slides directory. On a host with an ephemeral disk
+// (Render's free tier) that means the deck is lost on the next restart — the
+// dashboard says so, and re-uploading is the intended flow there.
+async function renderDeck(buffer) {
+  let pdf;
+  try {
+    ({ pdf } = await import('pdf-to-img'));
+  } catch {
+    throw new Error('PDF rendering is unavailable here (pdf-to-img failed to load)');
+  }
+
+  let doc;
+  try {
+    doc = await pdf(new Uint8Array(buffer), { scale: 2 });
+  } catch (err) {
+    throw new Error(`could not read that PDF (${err.message})`);
+  }
+
+  const written = [];
+  try {
+    for await (const page of doc) {
+      if (written.length >= MAX_SLIDES) throw new Error(`that PDF has more than ${MAX_SLIDES} pages`);
+      const name = `${String(written.length + 1).padStart(3, '0')}.png`;
+      fs.writeFileSync(path.join(SLIDES_DIR, name), page);
+      written.push(name);
+    }
+  } catch (err) {
+    for (const f of written) fs.rmSync(path.join(SLIDES_DIR, f), { force: true });
+    throw err;
+  }
+
+  if (!written.length) throw new Error('that PDF had no pages');
+
+  // Drop images from the previous deck that this one does not use.
+  for (const f of listSlides()) {
+    if (!written.includes(f)) fs.rmSync(path.join(SLIDES_DIR, f), { force: true });
+  }
+
+  slides = written.sort(naturalCompare);
+
+  // A new deck invalidates every per-slide tally, so start a clean session.
+  session.responses.clear();
+  session.comments = [];
+  session.slide = 0;
+  saveSoon();
+  broadcast();
+
+  return written.length;
+}
+
+app.post('/api/deck', express.raw({ type: 'application/pdf', limit: MAX_UPLOAD }), async (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'presenter key required' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 8) {
+    return res.status(400).json({ error: 'send the PDF as the request body with content-type application/pdf' });
+  }
+  try {
+    const count = await renderDeck(req.body);
+    console.log(`  deck replaced — ${count} slides`);
+    res.json({ ok: true, slides: count });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

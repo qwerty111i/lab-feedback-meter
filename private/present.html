@@ -17,6 +17,7 @@
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="stat" id="confstat"><b id="pct">0%</b>confused</span>
     <span class="spacer"></span>
+    <button class="btn outlined" id="upload">Upload deck</button>
     <button class="btn text" id="theme" title="Switch between dark and light">Dark</button>
     <button class="btn text" id="reset">Reset</button>
   </header>
@@ -26,8 +27,9 @@
       <div class="canvas">
         <img id="slide" alt="Current slide" hidden>
         <div id="empty" class="empty" hidden>
-          <p><strong>No slides found.</strong></p>
-          <p>Export the deck to PDF, then run:</p>
+          <p><strong>No slides loaded.</strong></p>
+          <p>Use <strong>Upload deck</strong> above — from Google Slides that's <em>File → Download → PDF Document</em>.</p>
+          <p>Or from a terminal:</p>
           <pre>npm run import-slides -- "C:\path\to\deck.pdf"</pre>
         </div>
       </div>
@@ -80,6 +82,9 @@
       </section>
     </aside>
   </main>
+
+  <input type="file" id="deckfile" accept="application/pdf,.pdf" hidden>
+  <div class="toast" id="toast" hidden></div>
 
   <script>
     const $ = (id) => document.getElementById(id);
@@ -228,6 +233,48 @@
       paintTheme();
     };
     paintTheme();
+
+    // ---- deck upload ----
+    // The PDF is POSTed as the raw request body, so the server needs no
+    // multipart parser. XHR rather than fetch, because it reports progress.
+    let toastTimer = null;
+    function showToast(msg, kind, sticky) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.toggle('error', kind === 'error');
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      if (!sticky) toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+    }
+
+    $('upload').onclick = () => $('deckfile').click();
+
+    $('deckfile').onchange = () => {
+      const file = $('deckfile').files[0];
+      $('deckfile').value = ''; // so re-picking the same file fires again
+      if (file) uploadDeck(file);
+    };
+
+    function uploadDeck(file) {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/deck' + (KEY ? '?key=' + encodeURIComponent(KEY) : ''));
+      xhr.setRequestHeader('content-type', 'application/pdf');
+
+      showToast(`Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`, 'ok', true);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) showToast(`Uploading ${Math.round((e.loaded / e.total) * 100)}%…`, 'ok', true);
+      };
+      xhr.upload.onload = () => showToast('Uploaded — rendering slides…', 'ok', true);
+
+      xhr.onload = () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch (e) { /* not json */ }
+        if (xhr.status === 200) showToast(`Deck loaded — ${r.slides} slides. Session restarted.`);
+        else showToast(`Upload failed: ${r.error || 'HTTP ' + xhr.status}`, 'error');
+      };
+      xhr.onerror = () => showToast('Upload failed — connection error', 'error');
+      xhr.send(file);
+    }
 
     $('prev').onclick = () => send({ type: 'goto', index: state.slide - 1 });
     $('next').onclick = () => send({ type: 'goto', index: state.slide + 1 });

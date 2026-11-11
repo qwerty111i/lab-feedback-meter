@@ -9,8 +9,9 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "import-slides": "node scripts/import-slides.mjs",
-    "test": "node test-e2e.mjs && node test-auth.mjs",
+    "test": "node test-e2e.mjs && node test-auth.mjs && node test-upload.mjs",
     "test:auth": "node test-auth.mjs",
+    "test:upload": "node test-upload.mjs",
     "demo": "node demo-traffic.mjs",
     "verify": "node verify-live.mjs"
   },
@@ -20,9 +21,8 @@
   "dependencies": {
     "express": "^4.19.2",
     "qrcode": "^1.5.3",
-    "ws": "^8.18.0"
-  },
-  "devDependencies": {
+    "ws": "^8.18.0",
     "pdf-to-img": "^4.2.0"
-  }
+  },
+  "devDependencies": {}
 }
