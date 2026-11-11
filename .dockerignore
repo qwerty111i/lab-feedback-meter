@@ -1,0 +1,6 @@
+# Never copy these into the image.
+node_modules
+data
+.git
+.gitignore
+*.log

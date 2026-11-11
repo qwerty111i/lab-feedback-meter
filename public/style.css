@@ -1,0 +1,268 @@
+/* lab-feedback-meter
+   Two surfaces, one palette.
+   - Student: a quiet, low-glare panel. Nothing should draw a glance.
+   - Presenter: a dense console. Square corners, hairline rules, tabular
+     numbers — the visual language of a monitoring tool, not a landing page. */
+
+:root {
+  --bg: #0a0c11;
+  --surface: #12161e;
+  --surface-2: #0d1117;
+  --bar: #0e1219;
+  --sunken: #070a0e;
+  --line: #222836;
+  --line-2: #333c4d;
+
+  --text: #e8ebf1;
+  --dim: #8b95a7;
+  --dim-2: #5f6878;
+
+  --ok: #5aa273;
+  --ok-bg: #16211a;
+  --ok-line: #2c4a38;
+
+  --bad: #c98a45;
+  --bad-bg: #241c13;
+  --bad-line: #4d3a22;
+
+  --sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+/* Author `display` rules must not defeat the `hidden` attribute. */
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+
+body {
+  font: 16px/1.5 var(--sans);
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
+button:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--line-2);
+  outline-offset: -2px;
+}
+.muted { color: var(--dim); }
+.dim { color: var(--dim-2); }
+
+/* ------------------------------------------------------------------ */
+/* Student                                                            */
+/* ------------------------------------------------------------------ */
+
+body.student .panel {
+  max-width: 520px; margin: 0 auto; min-height: 100dvh;
+  padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 14px;
+}
+
+.prompt { margin: 2px 2px 0; color: var(--dim); font-size: 15px; }
+
+/* The two choices are the whole app: they fill the screen and take a whole
+   thumb, so there is nothing small to aim at. */
+.choices { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 300px; }
+.choice {
+  position: relative; flex: 1; min-height: 108px; overflow: hidden;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  transition: background .15s ease, border-color .15s ease;
+}
+.choice .label { font-size: clamp(22px, 7.5vw, 30px); font-weight: 600; letter-spacing: -0.01em; }
+.choice .caption {
+  font: 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--dim-2);
+}
+.choice::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 0;
+  transition: width .15s ease;
+}
+.choice:hover { border-color: var(--line-2); }
+
+/* A selection is marked by a thin edge and a slight tint, not a colour flip:
+   a glance at a neighbour's phone should reveal as little as possible. */
+.choice.ok[aria-pressed="true"] { background: var(--ok-bg); border-color: var(--ok-line); }
+.choice.ok[aria-pressed="true"]::before { width: 3px; background: var(--ok); }
+.choice.ok[aria-pressed="true"] .caption { color: var(--ok); }
+
+.choice.bad[aria-pressed="true"] { background: var(--bad-bg); border-color: var(--bad-line); }
+.choice.bad[aria-pressed="true"]::before { width: 3px; background: var(--bad); }
+.choice.bad[aria-pressed="true"] .caption { color: var(--bad); }
+
+/* The optional note belongs to "Confused" only, nested under the choice. */
+.note {
+  margin-left: 14px; padding-left: 14px;
+  border-left: 2px solid var(--line);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.notelabel {
+  font: 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim-2);
+}
+.note textarea {
+  width: 100%; font: 15px/1.45 var(--sans); color: var(--text);
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px;
+  padding: 10px 11px; resize: vertical; min-height: 64px;
+}
+.note textarea::placeholder { color: var(--dim-2); }
+.noteactions { display: flex; gap: 8px; }
+
+.ghost {
+  border: 1px solid var(--line-2); border-radius: 6px;
+  padding: 8px 14px; color: var(--dim); font-size: 14px;
+  background: transparent; transition: color .15s ease, border-color .15s ease;
+}
+.ghost:hover { color: var(--text); border-color: var(--dim-2); }
+
+.foot {
+  padding-top: 4px;
+  font: 11px/1.6 var(--mono); letter-spacing: .06em; color: var(--dim-2); text-align: center;
+}
+.connlost {
+  margin: 0; text-align: center;
+  font: 11px/1.4 var(--mono); letter-spacing: .06em; color: var(--bad);
+}
+
+/* Shown when the TA has switched feedback off for a slide. */
+.idle {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 7px; padding: 24px; text-align: center;
+  border: 1px dashed var(--line); border-radius: 10px;
+}
+.idle p { margin: 0; font-size: 19px; font-weight: 600; }
+.idle .dim { font-size: 12.5px; font-weight: 400; }
+
+/* ------------------------------------------------------------------ */
+/* Presenter console                                                  */
+/* ------------------------------------------------------------------ */
+
+body.presenter { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+/* status bar */
+.bar {
+  flex: none; display: flex; align-items: center; gap: 18px;
+  height: 38px; padding: 0 14px;
+  background: var(--bar); border-bottom: 1px solid var(--line);
+  font: 12px/1 var(--mono);
+}
+.brand { font-weight: 600; letter-spacing: .14em; text-transform: uppercase; }
+.link { display: inline-flex; align-items: center; gap: 6px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim-2); }
+.link .dot { width: 6px; height: 6px; background: var(--line-2); }
+.link.on { color: var(--dim); }
+.link.on .dot { background: var(--ok); }
+.bar .sep { width: 1px; height: 15px; background: var(--line); }
+.stat { color: var(--dim-2); white-space: nowrap; }
+.stat b { color: var(--text); font-weight: 600; }
+.stat.hot, .stat.hot b { color: var(--bad); }
+.grow { flex: 1; }
+
+.btn {
+  border: 1px solid var(--line); background: var(--surface); color: var(--dim);
+  font: 12px/1 var(--mono); letter-spacing: .06em; padding: 6px 11px; border-radius: 2px;
+  transition: color .15s ease, border-color .15s ease;
+}
+.btn:hover { color: var(--text); border-color: var(--line-2); }
+.btn.toggle[aria-pressed="true"] { color: var(--ok); border-color: var(--ok-line); }
+.btn.toggle[aria-pressed="false"] { color: var(--bad); border-color: var(--bad-line); }
+
+/* layout */
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 360px; }
+
+.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px; gap: 10px; }
+.frame {
+  flex: 1; min-height: 0; background: #05070a; border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.frame img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.empty { padding: 24px; text-align: center; color: var(--dim); font-size: 13px; }
+.empty pre {
+  margin: 0; padding: 10px 12px; text-align: left; overflow-x: auto;
+  background: var(--sunken); border: 1px solid var(--line); color: var(--ok); font-size: 12px;
+}
+.nav { flex: none; display: flex; align-items: center; gap: 8px; }
+.hint { margin-left: auto; font: 11px/1 var(--mono); letter-spacing: .06em; color: var(--dim-2); }
+
+.rail { border-left: 1px solid var(--line); background: var(--surface-2); overflow-y: auto; }
+
+.block { padding: 12px 14px 14px; border-bottom: 1px solid var(--line); }
+.block h2 {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 11px;
+  font: 600 10px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--dim-2);
+}
+/* label followed by a rule to the edge — a section marker, not a heading */
+.block h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.block h2 b { color: var(--dim); font-weight: 600; }
+.block.hot h2, .block.hot h2 b { color: var(--bad); }
+
+.readout { display: flex; align-items: baseline; gap: 12px; }
+.big { font: 600 30px/1 var(--mono); letter-spacing: -0.01em; }
+.big i { font-style: normal; font-size: 15px; color: var(--dim-2); margin-left: 1px; }
+.big.hot { color: var(--bad); }
+.detail { font: 11px/1.4 var(--mono); color: var(--dim-2); }
+
+.meter {
+  display: flex; height: 10px; margin-top: 12px; overflow: hidden;
+  background: var(--sunken); border: 1px solid var(--line);
+}
+.meter i { display: block; height: 100%; transition: width .25s ease; }
+.meter i.ok { background: var(--ok); }
+.meter i.bad { background: var(--bad); }
+
+.keyline {
+  display: flex; gap: 16px; margin-top: 9px;
+  font: 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim-2);
+}
+/* Named .sw, not .k: `.k` was also the student's label span, and that collision
+   squashed the whole button label into an 8px box. */
+.sw { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: -1px; }
+.sw.ok { background: var(--ok); }
+.sw.bad { background: var(--bad); }
+
+/* per-slide table */
+.tbl { width: 100%; border-collapse: collapse; font: 11px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.tbl th {
+  padding: 0 0 6px; text-align: left; font-size: 10px; font-weight: 400;
+  letter-spacing: .12em; text-transform: uppercase; color: var(--dim-2);
+}
+.tbl th.r, .tbl td.r { text-align: right; }
+.tbl td { padding: 4px 0; }
+.tbl tbody tr + tr td { border-top: 1px solid var(--line); }
+.tbl tbody tr { cursor: pointer; }
+.tbl tbody tr:hover td { background: #0f141c; }
+.tbl tbody tr.current td { background: #121a24; }
+.tbl tbody tr.current td:first-child { box-shadow: inset 2px 0 0 var(--dim); }
+.tbl td.n { width: 26px; color: var(--dim-2); }
+.tbl tbody tr.current td.n { color: var(--text); }
+.tbl td.r { width: 40px; color: var(--dim); }
+.tbl tbody tr.current td.r { color: var(--bad); }
+
+.dist { display: flex; height: 8px; min-width: 90px; overflow: hidden; background: var(--sunken); border: 1px solid var(--line); }
+.dist i { display: block; height: 100%; transition: width .25s ease; }
+.dist i.ok { background: var(--ok); }
+.dist i.bad { background: var(--bad); }
+
+/* notes */
+.notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; max-height: 210px; overflow-y: auto; }
+.notes li { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.45; }
+.nbadge {
+  flex: none; padding: 0 5px; border: 1px solid var(--line); border-radius: 2px;
+  background: var(--surface); color: var(--dim-2); font: 10px/1.6 var(--mono);
+}
+.nbadge:hover { color: var(--text); border-color: var(--line-2); }
+
+/* join */
+.joinstrip { display: flex; gap: 12px; align-items: flex-start; }
+.joinstrip img { flex: none; width: 104px; height: 104px; padding: 5px; background: #fff; }
+.joinmeta { min-width: 0; }
+.url { font: 11px/1.5 var(--mono); color: var(--dim); word-break: break-all; }
+.joinmeta .dim { margin: 7px 0 0; font-size: 11px; line-height: 1.5; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; }
+  body.presenter { overflow: auto; height: auto; }
+  .rail { border-left: none; border-top: 1px solid var(--line); }
+}

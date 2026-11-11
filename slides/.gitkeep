@@ -1,0 +1,6 @@
+# Slide images go here, named so they sort in order: 001.png, 002.png, 003.png …
+#
+# Import a whole deck at once:
+#   npm run import-slides -- "C:\path\to\deck.pdf"
+#
+# (Get the PDF from Google Slides: File > Download > PDF Document.)

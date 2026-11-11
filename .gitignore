@@ -1,0 +1,9 @@
+node_modules/
+data/
+.env
+*.log
+.DS_Store
+Thumbs.db
+
+# Slide images ARE committed on purpose: the deployed app needs them at runtime.
+# Keep the repository private if your slides are course material you don't want public.

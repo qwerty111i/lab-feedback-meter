@@ -1,0 +1,27 @@
+{
+  "name": "lab-feedback-meter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Anonymous, per-slide feedback meter for live teaching. Students tap one button when confused; the instructor sees the percentage confused on each slide.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "import-slides": "node scripts/import-slides.mjs",
+    "test": "node test-e2e.mjs && node test-auth.mjs",
+    "test:auth": "node test-auth.mjs",
+    "demo": "node demo-traffic.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "qrcode": "^1.5.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "pdf-to-img": "^4.2.0"
+  }
+}

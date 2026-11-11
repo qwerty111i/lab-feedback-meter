@@ -1,0 +1,17 @@
+# Render blueprint — https://render.com
+# Connect this repo, and Render picks up this file automatically.
+services:
+  - type: web
+    name: lab-feedback-meter
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Locks down the presenter page. Render generates a value; copy it from the
+      # dashboard and use it in the URL:  https://<your-app>/present?key=<value>
+      - key: PRESENTER_KEY
+        generateValue: true

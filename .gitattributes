@@ -1,0 +1,8 @@
+# The app deploys to Linux, so keep line endings consistent everywhere.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
