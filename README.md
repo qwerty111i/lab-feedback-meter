@@ -1,18 +1,20 @@
 # CS 2200 Lab Feedback Meter
 
-An anonymous, per-slide feedback meter for live labs and lectures.
+An anonymous audience-response tool for live labs and lectures.
 
-Students open one URL on their phone and tap a single button when something
-doesn't make sense. You see the percentage confused for the current slide in
-real time — and nothing that identifies who tapped.
+Students open one URL on their phone — no app, no login. You ask a question, they
+answer, and you see the shape of the room in real time without knowing who said
+what.
 
-- **Student side:** two choices — **Understood** or **Confused** — plus an optional
-  anonymous note. Dark, low-glare UI so a phone screen doesn't stand out in a
-  dim lab.
-- **Presenter side:** live `% confused` for the slide, and the notes students chose
-  to write.
+- **Student side:** whatever the current question asks — one of two choices, one of
+  several, several of several, a number, or a short answer. Dark, low-glare UI so
+  a phone screen doesn't stand out in a dim lab, plus a **Slides** button to look
+  back over what has been shown.
+- **Presenter side:** five question types, with results shaped to the type. See
+  [Questions](#questions).
 - **Sessions:** several TAs can each run their own session, with its own student
-  link, QR code and responses. See [Sessions](#sessions).
+  link, QR code, deck and answers. See [Sessions](#sessions).
+- **Decks:** a shared library of uploaded PDFs; each session chooses one.
 - Aggregates only. No names, ever.
 
 ---
@@ -20,14 +22,16 @@ real time — and nothing that identifies who tapped.
 ## How it works
 
 ```
-student phone ──tap──► server ──WebSocket──► that session's dashboard
-   /s/ABC123             │
-                    one counter per slide,
-                    kept per session
+student phone ──answer──► server ──WebSocket──► that session's dashboard
+   /s/ABC123                  │
+                         answers counted per question,
+                         kept per session
 ```
 
 The app also presents your slides, so the "current slide" is a single source of
-truth: when you advance, that session's meter follows.
+truth: when you advance, that session follows. Students may look back over the
+slides already shown, but the server refuses anything ahead of where the class
+has reached.
 
 ---
 
@@ -42,11 +46,11 @@ other's responses.
   and that is what the QR code and the full-screen join page point at.
 - Students never type a code: they scan the QR, and the code travels in the URL.
   A link with no code shows them "This link has no session".
-- Each session keeps its **own** slide position, poll on/off, responses and notes.
-- The **slide deck is shared** by every session. Uploading a new deck therefore
-  resets *all* sessions, because the slide numbering just changed.
+- Each session keeps its **own** deck choice, slide position, question and answers.
+- The **deck library is shared**, but the choice is per session — so two TAs can
+  run different decks at the same time.
 - Sessions nobody has touched for **7 days** are removed automatically. Deleting
-  one from the chooser drops its responses immediately.
+  one from the chooser drops its answers immediately.
 
 The session's name shows in the dashboard's app bar; click it to return to the
 chooser.
@@ -88,7 +92,7 @@ npm start
 - Student: <http://localhost:3000/>
 
 For a real class you need a **public URL** so phones can reach it — see
-[Deploy](#deploy) below.
+[Hosting](#hosting) below.
 
 ### 3. Create a session and load your deck
 
@@ -97,13 +101,15 @@ a student link and QR code. Then click **Upload deck** in the app bar and pick
 your PDF (from Google Slides: *File → Download → PDF Document*). The dashboard
 reports progress, then how many slides it loaded.
 
-> **Re-upload each class.** On a host with an ephemeral disk the uploaded deck is
-> lost when the instance restarts, so the app falls back to whatever is committed
-> in `./slides`. The dashboard says "No slides loaded" when that happens.
+> **Decks are committed to git** so they outlive a restart — see
+> [Making uploaded decks survive](#making-uploaded-decks-survive). Without a
+> `GITHUB_TOKEN` on the host, an uploaded deck lives only on that server's disk
+> and is lost when it restarts; the Decks dialog tells you which mode you are in.
+> A session with no deck says **"Choose a slide deck"**.
 
 ### 4. Rehearse (optional)
 
-Simulate a class of 14 students, 5 of them confused, to check the dashboard:
+Simulate a class of 14 students, with a mix of answers, to check the dashboard:
 
 ```powershell
 npm run demo
@@ -115,34 +121,39 @@ Then open the presenter page, and press `Ctrl+C` in the demo terminal when done.
 
 ## Presenting
 
-The presenter page (`/present`) shows the current slide, the QR code, the live
-percentage, a bar per slide, and any notes.
-
 | Action | How |
 |---|---|
-| Next slide | `→`, `Space`, or **next** |
-| Previous slide | `←` or **prev** |
-| Jump to a slide | click its row, or a note's slide badge |
-| Turn feedback off for a slide | click **feedback on** in the status bar |
-| Start a fresh session | **reset** |
+| Next / previous slide | `→` `Space` / `←`, or the arrow buttons |
+| Choose a deck | **Decks** in the app bar |
+| Ask a question | pick a type, write it, press **Ask students** |
+| Stop answers | press **Stop answers** (red) |
+| Discard the question | **Clear question** |
+| Start the slide over | **reset** |
+| Show the join code | the QR button, for the projector |
+| Switch theme | the sun/moon button |
 
-With feedback switched **off**, students see a plain *"Waiting for the next
-slide"* holding screen instead of the two choices — for intro slides, admin, or
-anything where "how was that slide?" makes no sense. Taps arriving from pages
-still open in the background are ignored while it's off.
+Students never see the counts — only their own answer — which keeps the signal
+honest and avoids everyone piling on because "others did".
 
-Students **never** see the counts — only their own choice — which keeps the
-signal honest and avoids everyone piling on because "others did".
+---
 
-### What the numbers mean
+## Questions
 
-- **`% confused`** = confused ÷ students *present*. That's the headline, and what
-  the amber readout watches (it turns amber past ~30% with 3+ students).
-- Each bar is split: **green = understood**, **amber = confused**, and the bar's
-  full width is everyone *present*. So a short bar means most of the room simply
-  hasn't answered — not that they're fine.
-- **`responded`** counts everyone who tapped either button, which is how you
-  tell a real signal apart from silence.
+A question is a **live moment**: compose it, press **Ask students**, and stop it
+when you have what you need. Asking a new question clears the previous answers,
+and changing the type warns you first only when answers would actually be lost.
+
+| Type | Students see | You see |
+|---|---|---|
+| **Comprehension** | Understood / Not yet | Counts and a split bar |
+| **Multiple choice** | One-of-N options | A bar per option |
+| **Multiple answers** | Multi-select options | A bar per option; picks can outnumber students |
+| **Number** | A numeric field | mean, median, low, high, and every value |
+| **Free response** | A text box | The answers, listed |
+
+Bars are scaled against the number of students who **answered**, not everyone
+present — so a short bar means the room has not replied yet, not that everyone is
+fine. The panel header says how many answered.
 
 ---
 
@@ -161,7 +172,7 @@ are serverless, and long-lived WebSocket connections are a poor fit.)
    git remote add origin https://github.com/<you>/lab-feedback-meter.git
    git push -u origin main
    ```
-   Keep it **private**: `slides/` (your deck) is committed on purpose, because
+   Keep it **private**: uploaded decks are committed under `decks/` on purpose, because
    the deployed app has to serve it. Import your deck *before* pushing — the
    build installs production dependencies only, so the PDF importer is not
    available on the server.
@@ -241,7 +252,7 @@ Everything else is locked to your key.
 |---|---|---|
 | Student page `/` | open | open |
 | Session link `/s/CODE` | open — this *is* the student link | open |
-| Slide images `/slides/*` | open (students need them) | open |
+| Slide images `/slides/<deck>/<file>` | only up to the current slide | any slide in the deck |
 | Join QR page `/qr` | open (prints no URL) | open |
 | Dashboard page `/present` | **401** | served |
 | Session list `/api/sessions` | **401** | served |
@@ -272,10 +283,10 @@ only in the lab. Say the word if you want it.
 
 - Students are identified only by a random token in their browser's
   `localStorage`. It is never linked to a name, account, or IP in the app.
-- The presenter page only ever receives **counts per slide** and the text of
-  notes students chose to write.
-- Notes are anonymous by construction — there is no field that could carry an
-  identity, even by accident.
+- The presenter page receives how many students gave each answer, plus the text
+  of free-response answers. Never which student gave which.
+- Free-response text is anonymous by construction: there is no field that could
+  carry an identity, even by accident.
 - The student UI is dark and low-glare, and a selection is marked only by a thin
   edge and a slight tint — a glance at a neighbour's phone reveals little.
 - Students see their own choice and nothing else: never others' answers, never
@@ -287,17 +298,17 @@ only in the lab. Say the word if you want it.
 
 ## Things to know
 
-- **Confusion is per slide.** If a student marks slide 4 and you advance, their
-  choice clears for slide 5 — they'd tap again if they're still lost.
+- **A question is a live moment.** Answers belong to the question, not the slide.
+  Asking a new one clears the previous answers, and there is no per-slide history.
 - **"Present" counts idle phones.** Anyone seen in the last ~90 seconds counts as
   present, so a student who wandered off with the tab open inflates the
-  denominator and pushes the percentage *down*. If a slide reads suspiciously
-  low, check `responded`: a big gap between present and responded usually means
-  the room isn't answering, not that everyone's fine.
-- **Herd effects are real.** One press can invite others. Hiding the aggregate
-  from students helps, but a persistent ~30% on a slide is the signal to trust.
-- **Slides are committed to the repo** so the deployed app can serve them —
-  keep the repo private if your slides are course material.
+  denominator and makes the response rate look worse than it is. Read the
+  header's "N of M answered" before drawing a conclusion from a low number.
+- **Students cannot peek ahead.** Only the slides already shown are sent to them,
+  and the slide images themselves refuse anything ahead of where the class has
+  reached. The presenter is authenticated, so you may look ahead freely.
+- **Keep the repo private.** Uploaded decks are committed under `decks/` so they
+  survive a restart, which means your slides live in that repo.
 
 ---
 
