@@ -5,6 +5,10 @@ services:
     name: lab-feedback-meter
     runtime: node
     plan: free
+    # Deck uploads commit slide images to this repo, which would otherwise make
+    # Render rebuild and restart mid-class (wiping the live session). With this
+    # off, pushes are silent and you deploy code changes yourself.
+    autoDeploy: false
     buildCommand: npm install --omit=dev
     startCommand: node server.js
     healthCheckPath: /
@@ -15,3 +19,12 @@ services:
       # dashboard and use it in the URL:  https://<your-app>/present?key=<value>
       - key: PRESENTER_KEY
         generateValue: true
+      # Where uploaded decks are committed so they outlive the ephemeral disk.
+      - key: GITHUB_REPO
+        value: qwerty111i/lab-feedback-meter
+      - key: GITHUB_BRANCH
+        value: main
+      # Fine-grained token, THAT REPO ONLY, permission "Contents: read and write".
+      # Leave unset and uploads still work — they just don't survive a restart.
+      - key: GITHUB_TOKEN
+        sync: false

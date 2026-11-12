@@ -13,36 +13,39 @@
 </head>
 <body class="student">
   <main class="panel">
-    <p class="prompt" id="prompt">How was that slide?</p>
+    <p class="qprompt" id="qprompt" hidden></p>
 
-    <div class="choices" id="choices">
+    <div class="choices" id="choices" hidden>
       <button class="choice ok" id="ok" aria-pressed="false">
         <span class="label">Understood</span>
-        <span class="caption">it made sense</span>
+        <span class="caption">that made sense</span>
       </button>
-      <button class="choice bad" id="bad" aria-pressed="false">
-        <span class="label">Confused</span>
-        <span class="caption">I'm not following</span>
+      <button class="choice no" id="no" aria-pressed="false">
+        <span class="label">Not yet</span>
+        <span class="caption">I'm not there</span>
       </button>
     </div>
 
+    <div class="opts" id="opts" hidden></div>
+
+    <section class="answerbox" id="free" hidden>
+      <textarea class="newinput" id="text" rows="4" maxlength="500" placeholder="Type your answer…"></textarea>
+      <button class="btn send" id="sendtext">Send answer</button>
+    </section>
+
+    <section class="answerbox" id="num" hidden>
+      <input class="newinput numin" id="number" type="number" step="any" inputmode="decimal" placeholder="Your answer">
+      <button class="btn send" id="sendnum">Send answer</button>
+    </section>
+
     <section class="idle" id="idle" hidden>
-      <p>Waiting for the next slide</p>
-      <p class="dim">Feedback is off for this one.</p>
+      <p>Waiting for a question</p>
+      <p class="dim">Your TA will ask something in a moment.</p>
     </section>
 
     <section class="idle" id="problem" hidden>
       <p id="problemtitle">Session not found</p>
       <p class="dim" id="problemtext">Ask your TA for a fresh link or QR code.</p>
-    </section>
-
-    <section class="note" id="note" hidden>
-      <label class="notelabel" id="notelabel" for="comment">What's unclear? (optional)</label>
-      <textarea id="comment" rows="2" maxlength="500" placeholder="e.g. step 3 of the pipeline diagram"></textarea>
-      <div class="noteactions">
-        <button class="ghost" id="send">Send note</button>
-        <button class="ghost" id="clear">Undo</button>
-      </div>
     </section>
 
     <p class="connlost" id="connlost" hidden>connection lost — retrying…</p>
@@ -69,11 +72,18 @@
       return m ? decodeURIComponent(m[1]).toUpperCase() : '';
     })();
 
+    const DEFAULT_PROMPT = {
+      comprehension: 'How was that slide?',
+      mcq: 'Pick one',
+      freetext: 'Your answer',
+      number: 'Your answer',
+    };
+
     let ws = null;
     let stopped = false;
-    let currentSlide = 0;
-    let selected = null; // 'ok' | 'confused' | null
-    let enabled = true;  // TA-controlled: whether the choices are shown at all
+    let qid = null;      // the question currently on screen
+    let choice = null;   // 'ok' | 'no' | option index
+    let sent = null;     // what we last sent, for the confirmation line
 
     function connect() {
       if (stopped) return;
@@ -92,95 +102,126 @@
           return;
         }
         if (m.type !== 'state') return;
-        // Answers are per slide: a new slide starts with nothing selected.
-        if (m.slide !== currentSlide && selected) clearLocal();
-        currentSlide = m.slide;
-        applyEnabled(m.enabled !== false);
+        render(m.question || null);
       };
       ws.onclose = () => { setConn(false); if (!stopped) setTimeout(connect, 1500); };
-      ws.onerror = () => { try { ws.close(); } catch {} };
+      ws.onerror = () => { try { ws.close(); } catch (e) {} };
     }
 
-    // Nothing to tap: no session code in the link, or the session is gone.
+    function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+    function setConn(on) { $('connlost').hidden = on; }
+
     function giveUp(title, text) {
-      $('choices').hidden = true;
-      $('idle').hidden = true;
-      $('note').hidden = true;
-      $('prompt').hidden = true;
-      $('connlost').hidden = true;
+      for (const id of ['qprompt', 'choices', 'opts', 'free', 'num', 'idle', 'connlost']) $(id).hidden = true;
       $('problemtitle').textContent = title;
       $('problemtext').textContent = text;
       $('problem').hidden = false;
     }
 
-    function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+    function show(el, on) { el.hidden = !on; }
 
-    // No permanent "live" badge — the only thing worth showing is when it is
-    // actually broken, otherwise taps would fail silently.
-    function setConn(on) { $('connlost').hidden = on; }
+    function render(q) {
+      // A new question resets whatever the last one had.
+      if (!q || q.id !== qid) {
+        qid = q ? q.id : null;
+        choice = null;
+        sent = null;
+        $('text').value = '';
+        $('number').value = '';
+      }
 
-    // The TA can switch the question off for intro/admin slides; students then
-    // just see a holding screen.
-    function applyEnabled(on) {
-      enabled = on;
-      $('choices').hidden = !on;
-      $('idle').hidden = on;
-      if (!on && selected) clearLocal();
+      show($('qprompt'), !!q);
+      show($('choices'), !!q && q.type === 'comprehension');
+      show($('opts'), !!q && q.type === 'mcq');
+      show($('free'), !!q && q.type === 'freetext');
+      show($('num'), !!q && q.type === 'number');
+      show($('idle'), !q);
+      document.body.classList.toggle('asking', !!q);
+
+      if (!q) return;
+      $('qprompt').textContent = q.prompt || DEFAULT_PROMPT[q.type] || 'Your answer';
+
+      if (q.type === 'mcq') buildOptions(q);
+      paint();
+    }
+
+    function buildOptions(q) {
+      const box = $('opts');
+      const options = q.options || [];
+      if (box.dataset.qid === q.id && box.children.length === options.length) return; // already built
+      box.dataset.qid = q.id;
+      box.innerHTML = '';
+      options.forEach((text, i) => {
+        const b = document.createElement('button');
+        b.className = 'opt';
+        b.type = 'button';
+        b.dataset.i = String(i);
+        const label = document.createElement('span');
+        label.className = 'label';
+        label.textContent = text;
+        b.append(label);
+        b.addEventListener('click', () => {
+          choice = i;
+          sent = i;
+          paint();
+          send({ type: 'answer', questionId: qid, value: i });
+        });
+        box.append(b);
+      });
+      if (!options.length) {
+        const p = document.createElement('p');
+        p.className = 'dim';
+        p.textContent = 'Your TA is still writing the options.';
+        box.append(p);
+      }
     }
 
     function paint() {
-      $('ok').setAttribute('aria-pressed', String(selected === 'ok'));
-      $('bad').setAttribute('aria-pressed', String(selected === 'confused'));
-    }
-
-    // The optional note is offered only for "Confused" — a note on "Understood"
-    // was just noise.
-    function showNote() { $('note').hidden = false; }
-    function hideNote() {
-      $('note').hidden = true;
-      $('comment').value = '';
-      $('notelabel').textContent = "What's unclear? (optional)";
-    }
-
-    // Forget the answer without telling the server (used when the slide changes).
-    function clearLocal() {
-      selected = null;
-      paint();
-      hideNote();
-    }
-
-    function choose(value) {
-      if (!enabled) return;
-      if (selected === value) {
-        // Tapping the same choice again withdraws it.
-        send({ type: 'respond', value: null });
-        clearLocal();
-        return;
+      $('ok').setAttribute('aria-pressed', String(choice === 'ok'));
+      $('no').setAttribute('aria-pressed', String(choice === 'no'));
+      for (const b of $('opts').children) {
+        if (b.dataset.i === undefined) continue;
+        b.setAttribute('aria-pressed', String(Number(b.dataset.i) === choice));
       }
-      selected = value;
-      paint();
-      if (value === 'confused') showNote();
-      else hideNote();
-      send({ type: 'respond', value });
     }
 
-    $('ok').addEventListener('click', () => choose('ok'));
-    $('bad').addEventListener('click', () => choose('confused'));
+    // ---- comprehension: tapping the same side again withdraws it ----
+    function pick(side) {
+      if (choice === side) {
+        choice = null;
+        sent = null;
+        paint();
+        send({ type: 'answer', questionId: qid, value: null });
+      } else {
+        choice = side;
+        sent = side;
+        paint();
+        send({ type: 'answer', questionId: qid, value: side });
+      }
+    }
+    $('ok').addEventListener('click', () => pick('ok'));
+    $('no').addEventListener('click', () => pick('no'));
 
-    $('send').addEventListener('click', () => {
-      const text = $('comment').value.trim();
-      if (!text || selected !== 'confused') return;
-      send({ type: 'respond', value: 'confused', comment: text });
-      $('comment').value = '';
-      $('notelabel').textContent = 'Note sent.';
-      setTimeout(() => {
-        if (selected === 'confused') $('notelabel').textContent = "What's unclear? (optional)";
-      }, 1600);
+    // ---- free text ----
+    $('sendtext').addEventListener('click', () => {
+      const text = $('text').value.trim();
+      if (!text || !qid) return;
+      sent = text;
+      send({ type: 'answer', questionId: qid, value: text });
+      $('sendtext').textContent = 'Sent — tap to update';
+      setTimeout(() => { $('sendtext').textContent = 'Send answer'; }, 1600);
     });
 
-    $('clear').addEventListener('click', () => {
-      send({ type: 'respond', value: null });
-      clearLocal();
+    // ---- number ----
+    $('sendnum').addEventListener('click', () => {
+      const raw = $('number').value.trim();
+      if (raw === '' || !qid) return;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return;
+      sent = n;
+      send({ type: 'answer', questionId: qid, value: n });
+      $('sendnum').textContent = 'Sent — tap to update';
+      setTimeout(() => { $('sendnum').textContent = 'Send answer'; }, 1600);
     });
 
     setInterval(() => send({ type: 'heartbeat' }), 30000);

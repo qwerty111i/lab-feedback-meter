@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — CS 2200 Lab Feedback Meter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/present.css">
+  <script>
+    try { if (localStorage.getItem('lfm_theme') === 'light') document.documentElement.classList.add('light'); } catch (e) {}
+  </script>
+</head>
+<body class="gate">
+  <form class="gatecard" id="form" autocomplete="on">
+    <h1>CS 2200 Lab Feedback Meter</h1>
+    <p class="gatesub">Enter the presenter key to open the dashboard.</p>
+    <input class="newinput" type="password" id="key" placeholder="Presenter key" autocomplete="current-password" autofocus>
+    <button class="btn outlined gatebtn" type="submit">Open dashboard</button>
+    <p class="gateerror" id="error" hidden></p>
+  </form>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // The key travels in the request body, never in a URL, and the server
+    // answers with an HttpOnly cookie.
+    $('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const key = $('key').value;
+      if (!key) return;
+      $('error').hidden = true;
+      try {
+        const r = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key }),
+        });
+        if (r.ok) { location.reload(); return; }
+        const j = await r.json().catch(() => ({}));
+        $('error').textContent = j.error || 'That key was not accepted.';
+        $('error').hidden = false;
+        $('key').select();
+      } catch (err) {
+        $('error').textContent = 'Could not reach the server.';
+        $('error').hidden = false;
+      }
+    });
+  </script>
+</body>
+</html>

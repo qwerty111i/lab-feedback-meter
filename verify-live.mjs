@@ -52,7 +52,13 @@ console.log(`  GET /            ${home}   (after ${elapsed()})\n`);
 ok(home === 200, 'the student page loads');
 
 // ---------- locks ----------
-ok((await status('/present')) === 401, '/present without a key is refused');
+const gateRes = await fetch(`${BASE}/present`, { redirect: 'manual' });
+const gateHtml = await gateRes.text();
+ok(
+  gateRes.status === 200 && /Enter the presenter key/.test(gateHtml),
+  '/present without the cookie serves the sign-in card',
+);
+ok(!/id="deckmodal"/.test(gateHtml), 'and does not leak the dashboard markup');
 ok((await status('/present.html')) === 404, '/present.html is not fetchable directly');
 ok((await status('/sessions.html')) === 404, '/sessions.html is not fetchable directly');
 ok((await status('/api/state')) === 401, '/api/state without a key is refused');

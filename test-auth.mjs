@@ -1,5 +1,4 @@
-// Security tests: the dashboard page AND its data must be unreachable without
-// the key. Runs its own server with PRESENTER_KEY set.
+// Who can reach what. Runs its own server with PRESENTER_KEY set.
 //
 //   npm run test:auth
 
@@ -9,12 +8,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { writeSlides } from './test-helpers.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3900 + Math.floor(Math.random() * 90);
-const KEY = 'test-key-123+AB=';
-const DATA_DIR = path.join(os.tmpdir(), `lfm-auth-${process.pid}`);
-const base = `http://127.0.0.1:${PORT}`;
+const BASE = `http://127.0.0.1:${PORT}`;
+// Odd characters on purpose: the key now travels in a JSON body, so nothing can
+// URL-encode it into something else on the way in.
+const KEY = 'auth-key+with=odd chars';
+const TMP = path.join(os.tmpdir(), `lfm-auth-${process.pid}`);
+const SLIDES = path.join(TMP, 'slides');
+const DECKS = path.join(TMP, 'decks');
+const DATA = path.join(TMP, 'data');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
@@ -23,155 +28,177 @@ const ok = (cond, msg) => {
   if (!cond) failures++;
 };
 
+writeSlides(SLIDES, 3);
+
 const server = spawn(process.execPath, ['server.js'], {
   cwd: root,
-  env: { ...process.env, PORT: String(PORT), DATA_DIR, PRESENTER_KEY: KEY },
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    DATA_DIR: DATA,
+    DECKS_DIR: DECKS,
+    SLIDES_DIR: SLIDES,
+    PRESENTER_KEY: KEY,
+  },
   stdio: 'ignore',
 });
 
-async function waitForServer(ms = 15000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    try {
-      const r = await fetch(`${base}/`);
-      if (r.ok) return true;
-    } catch {
-      /* not up yet */
-    }
-    await sleep(150);
-  }
-  return false;
-}
+let cookie = '';
+const authed = (opts = {}) => ({ ...opts, headers: { ...(opts.headers || {}), cookie } });
 
-async function status(pathname) {
+async function status(p, opts) {
   try {
-    return (await fetch(base + pathname)).status;
+    return (await fetch(BASE + p, { redirect: 'manual', ...opts })).status;
   } catch {
     return 0;
   }
 }
 
-function socket(query) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws${query}`);
+async function waitForServer(ms = 20000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      if ((await fetch(`${BASE}/`)).ok) return true;
+    } catch { /* not up yet */ }
+    await sleep(150);
+  }
+  return false;
+}
+
+function socket(query, withCookie = false) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws${query}`, withCookie && cookie ? { headers: { cookie } } : {});
   const msgs = [];
+  const waiters = [];
   let closed = false;
-  ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+  ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    msgs.push(m);
+    for (const w of waiters.slice()) {
+      if (w.pred(m)) {
+        waiters.splice(waiters.indexOf(w), 1);
+        w.resolve(m);
+      }
+    }
+  });
   ws.on('close', () => { closed = true; });
   ws.on('error', () => {});
   return {
     ws,
     msgs,
+    isClosed: () => closed,
     open: () => new Promise((res) => ws.on('open', res)),
     send: (o) => ws.send(JSON.stringify(o)),
-    isClosed: () => closed,
-    wait: async (pred, timeout = 4000) => {
-      const end = Date.now() + timeout;
-      while (Date.now() < end) {
-        const hit = msgs.find(pred);
-        if (hit) return hit;
-        await sleep(50);
-      }
-      return null;
-    },
-    gotPresenterData: () => msgs.some((m) => m.type === 'state' && 'counts' in m),
+    wait: (pred, ms = 5000) =>
+      new Promise((resolve, reject) => {
+        const w = { pred, resolve };
+        waiters.push(w);
+        setTimeout(() => {
+          const i = waiters.indexOf(w);
+          if (i >= 0) {
+            waiters.splice(i, 1);
+            reject(new Error('timeout'));
+          }
+        }, ms);
+      }),
   };
 }
 
 try {
   if (!(await waitForServer())) throw new Error('server did not start');
 
-  // ---------- sessions ----------
-  const made = await (await fetch(`${base}/api/sessions?key=${KEY}`, {
+  // ---------- signing in ----------
+  ok(KEY.includes('+') && KEY.includes('=') && KEY.includes(' '), 'the test key contains +, = and a space');
+  ok((await status('/api/login', { method: 'POST' })) === 401, 'a login with no key is refused');
+
+  const wrong = await fetch(`${BASE}/api/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'auth test' }),
-  })).json();
+    body: JSON.stringify({ key: 'nope' }),
+  });
+  ok(wrong.status === 401, 'a wrong key is refused');
+
+  const good = await fetch(`${BASE}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: KEY }),
+  });
+  const setCookie = good.headers.get('set-cookie') || '';
+  cookie = setCookie.split(';')[0];
+  ok(good.status === 200 && cookie.startsWith('lfm_key='), 'the right key sets a presenter cookie');
+  ok(/HttpOnly/i.test(setCookie), 'the cookie is HttpOnly');
+  ok(/SameSite=Strict/i.test(setCookie), 'the cookie is SameSite=Strict');
+  ok(/Max-Age=\d+/i.test(setCookie), 'the cookie has a lifetime');
+
+  // ---------- pages ----------
+  const gate = await fetch(`${BASE}/present`, { redirect: 'manual' });
+  const gateHtml = await gate.text();
+  ok(gate.status === 200 && /Enter the presenter key/.test(gateHtml), '/present without the cookie is the sign-in card');
+  ok(!/id="deckmodal"/.test(gateHtml), 'and it does not leak dashboard markup');
+
+  ok(/id="newname"/.test(await (await fetch(`${BASE}/present`, authed())).text()), 'with the cookie it is the chooser');
+  ok((await status('/')) === 200, 'the bare student page is public');
+  ok((await status('/s/ABC123')) === 200, 'a session link serves the student page');
+  for (const p of ['/present.html', '/sessions.html', '/login.html']) {
+    ok((await status(p)) === 404, `${p} is not fetchable directly`);
+  }
+  ok((await status('/present.css')) === 200, "the dashboard's stylesheet is served");
+  ok((await status('/qr')) === 200, 'the projection QR page is public');
+
+  // ---------- APIs ----------
+  for (const p of ['/api/state', '/api/sessions', '/api/decks']) {
+    ok((await status(p)) === 401, `${p} without the cookie is refused`);
+  }
+  ok((await status(`/api/decks/builtin`, { method: 'DELETE' })) === 401, 'deleting a deck needs the cookie');
+  ok((await status(`/api/decks`, { method: 'POST' })) === 401, 'uploading a deck needs the cookie');
+  ok(
+    (await status(`/api/state?key=${encodeURIComponent(KEY)}`)) === 404,
+    'the ?key= fallback still works for scripts (and finds no session)',
+  );
+
+  // ---------- a session ----------
+  const made = await (await fetch(`${BASE}/api/sessions`, authed({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'auth' }),
+  }))).json();
   const S = made.code;
   ok(/^[A-Z0-9]{6}$/.test(S || ''), `the key can create a session (${S})`);
+  const gate2 = await (await fetch(`${BASE}/present?s=${S}`, { redirect: 'manual' })).text();
+  ok(/Enter the presenter key/.test(gate2), 'a session dashboard asks for the key without the cookie');
+  ok(/id="deckmodal"/.test(await (await fetch(`${BASE}/present?s=${S}`, authed())).text()), 'and is served with it');
+  ok((await status(`/api/state?s=${S}`)) === 401, 'the state API needs the cookie');
 
-  // ---------- HTTP surface ----------
-  ok((await status('/')) === 200, 'student page is public');
-  ok((await status(`/s/${S}`)) === 200, 'a session link serves the student page');
-  ok((await status('/api/state')) === 401, '/api/state without a key is refused');
-  ok((await status('/api/sessions')) === 401, '/api/sessions without a key is refused');
-  ok((await status('/present')) === 401, '/present without a key is refused');
-  ok((await status('/present?key=wrong')) === 401, '/present with a wrong key is refused');
-  ok((await status('/present?key=' + KEY)) === 200, '/present with the key serves the session chooser');
-  ok((await status(`/present?key=${KEY}&s=${S}`)) === 200, '/present with a session serves the dashboard');
-  ok((await status('/present.html')) === 404, 'the presenter file is not fetchable directly');
-  ok((await status('/sessions.html')) === 404, 'the sessions page is not fetchable directly');
-  ok((await status('/present.css')) === 200, "the dashboard's stylesheet is served");
-  ok((await status('/qr')) === 200, 'the full-screen join QR page is public');
-  const qrPage = await (await fetch(`${base}/qr`)).text();
-  ok(
-    /Responses are anonymous/.test(qrPage) && !/when your TA asks/.test(qrPage),
-    'the join page says only that responses are anonymous',
-  );
-  ok((await status('/slides/001.png')) === 200, 'slide images stay public (students need them)');
-  ok((await status(`/api/qr.png?s=${S}`)) === 200, 'a session QR code is served');
-
-  ok((await status(`/api/state?key=${KEY}`)) === 404, '/api/state with no session is refused');
-  ok((await status(`/api/state?key=${KEY}&s=ZZZZZZ`)) === 404, 'an unknown session is refused');
-  ok((await status(`/api/state?key=${KEY}&s=${S}`)) === 200, 'a session snapshot needs the key');
-  ok(
-    (await status(`/api/state?key=${KEY}&s=${S}`)) === 200,
-    '/api/state with the raw key is served (a "+" in a key is not a space)',
-  );
-  ok(
-    (await status(`/api/state?key=${encodeURIComponent(KEY)}&s=${S}`)) === 200,
-    '/api/state with a percent-encoded key is served too',
-  );
-
-  // ---------- a socket with no key cannot present ----------
-  const anon = socket('');
+  // ---------- sockets ----------
+  const anon = socket('', false);
   await anon.open();
   anon.send({ type: 'join', role: 'presenter', session: S });
-  ok(!!(await anon.wait((m) => m.type === 'error')), 'an unknown socket asking to present gets an error');
+  ok(!!(await anon.wait((m) => m.type === 'error')), 'an unknown socket cannot become the presenter');
   await sleep(300);
-  ok(anon.isClosed(), 'that socket is then closed');
-  ok(!anon.gotPresenterData(), 'and it never receives presenter data');
+  ok(anon.isClosed(), 'and it is closed');
+  ok(!anon.msgs.some((m) => m.type === 'state' && 'decks' in m), 'never receiving dashboard data');
 
-  // ---------- a valid key naming a session that does not exist ----------
-  const bogus = socket(`?key=${KEY}`);
+  const bogus = socket(`?key=${encodeURIComponent(KEY)}`);
   await bogus.open();
   bogus.send({ type: 'join', role: 'presenter', session: 'ZZZZZZ' });
   ok(!!(await bogus.wait((m) => m.type === 'error')), 'a keyed socket naming an unknown session is refused');
-  ok(!bogus.gotPresenterData(), 'and receives nothing for it');
 
-  // ---------- a student cannot escalate to presenter ----------
-  const stu = socket('');
+  const stu = socket('', false);
   await stu.open();
   stu.send({ type: 'join', role: 'student', token: 'tok-x', session: S });
   const sstate = await stu.wait((m) => m.type === 'state');
-  ok(!!sstate && !('counts' in sstate), 'a student connection works and receives no counts');
+  ok(!!sstate && !('decks' in sstate), 'a student sees state, never the dashboard data');
   stu.send({ type: 'join', role: 'presenter', session: S });
   ok(!!(await stu.wait((m) => m.type === 'error')), 'escalating a student socket to presenter is refused');
-  ok(!stu.gotPresenterData(), 'and it still never receives counts');
+  ok(!stu.msgs.some((m) => m.type === 'state' && 'decks' in m), 'and it still never receives it');
 
-  // ---------- an unjoined socket cannot drive the session ----------
-  const rogue = socket('');
-  await rogue.open();
-  rogue.send({ type: 'reset' });
-  rogue.send({ type: 'set-enabled', enabled: false });
-  await sleep(300);
-  ok(!rogue.gotPresenterData(), 'an unjoined socket cannot drive the session (no data at all)');
-
-  // ---------- the real key works ----------
-  // Sent RAW, the way a browser transmits a pasted key — punctuation intact.
-  const pres = socket(`?key=${KEY}`);
+  const pres = socket('', true); // the cookie rides the WebSocket handshake
   await pres.open();
   pres.send({ type: 'join', role: 'presenter', session: S });
-  const snap = await pres.wait((m) => m.type === 'state' && 'counts' in m);
-  ok(!!snap, 'the keyed socket receives presenter data');
-  ok(!!snap && snap.session && snap.session.code === S, 'and the snapshot names its session');
-  pres.send({ type: 'set-enabled', enabled: false });
-  ok(!!(await pres.wait((m) => m.type === 'state' && m.enabled === false)), 'and it can drive the session');
+  const psnap = await pres.wait((m) => m.type === 'state' && 'decks' in m);
+  ok(!!psnap, 'the presenter cookie authorises the socket');
+  ok(psnap.session.code === S, 'and the snapshot names its session');
 
-  // ---------- the dashboard page's own key parsing (client side) ----------
-  // The page re-reads the key from location.search before handing it to the
-  // WebSocket. URLSearchParams turns "+" into a space, which corrupted the key
-  // and made the dashboard say "Not authorised" — the same trap the server had,
-  // in a second place. This tests the SHIPPED function, extracted from the file.
+  // ---------- the page's own query parsing ----------
   const pageHtml = fs.readFileSync(path.join(root, 'private', 'present.html'), 'utf8');
   const block = /\/\/ >>> paramFromSearch([\s\S]*?)\/\/ <<< paramFromSearch/.exec(pageHtml);
   const fnSrc = block && /function paramFromSearch\(search, name\)[\s\S]*?\n\s*\}/.exec(block[1]);
@@ -179,24 +206,22 @@ try {
     ok(false, 'could not find paramFromSearch in present.html');
   } else {
     const param = eval(`(${fnSrc[0]})`); // eslint-disable-line no-eval
-    ok(param('?key=a+b=', 'key') === 'a+b=', "the page keeps '+' in a key (this is what said 'Not authorised')");
-    ok(param('?key=a%2Bb%3D', 'key') === 'a+b=', 'the page decodes a percent-encoded key');
-    ok(param('?foo=1&key=xyz', 'key') === 'xyz', 'the page finds the key among other parameters');
-    ok(param('?key=tok&x=1', 'key') === 'tok', 'the page stops at the end of the key value');
-    ok(param('?key=', 'key') === '' && param('', 'key') === '', 'an absent key yields an empty string');
-    ok(param(`?key=${KEY}`, 'key') === KEY, 'the page recovers the test key exactly');
-    ok(param('?key=abc&s=XY12Z9', 's') === 'XY12Z9', 'the page reads the session code too');
-    ok(param('?s=XY12Z9', 's') === 'XY12Z9', 'and finds it when it comes first');
+    ok(param('?s=XY12Z9', 's') === 'XY12Z9', 'the page reads the session code');
+    ok(param('?s=AB&x=1', 's') === 'AB', 'and stops at the end of the value');
+    ok(param('?key=a+b=', 'key') === 'a+b=', 'and keeps a "+" in a value it is given');
+    ok(param('', 's') === '', 'a missing parameter is empty');
   }
 
-  for (const c of [anon, bogus, stu, rogue, pres]) { try { c.ws.close(); } catch { /* ignore */ } }
+  for (const c of [anon, bogus, stu, pres]) {
+    try { c.ws.close(); } catch { /* ignore */ }
+  }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);
   failures++;
 } finally {
   server.kill();
   await sleep(200);
-  fs.rmSync(DATA_DIR, { recursive: true, force: true });
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 console.log(`\n${failures === 0 ? 'ALL SECURITY TESTS PASSED' : failures + ' TEST(S) FAILED'}`);

@@ -54,14 +54,9 @@
     }
     // <<< paramFromSearch
 
-    const KEY = paramFromSearch(location.search, 'key');
-
-    // Build URLs with URLSearchParams — safe in this direction: it encodes a
-    // "+" as %2B, which the server decodes back correctly. Only *reading* a
-    // query string with it is the trap.
+    // No key in URLs any more: the presenter cookie authorises every request.
     function withParams(path, extra) {
       const p = new URLSearchParams();
-      if (KEY) p.set('key', KEY);
       for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
       const qs = p.toString();
       return qs ? `${path}?${qs}` : path;
@@ -93,7 +88,8 @@
       try {
         const r = await fetch(withParams('/api/sessions'));
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const { sessions } = await r.json();
+        const { sessions, decks } = await r.json();
+        const deckNames = Object.fromEntries((decks || []).map((d) => [d.id, d.name]));
         $('count').textContent = sessions.length;
         const list = $('list');
         if (!sessions.length) {
@@ -116,7 +112,7 @@
           name.append(code);
           const meta = document.createElement('div');
           meta.className = 'smeta';
-          meta.textContent = `${s.present} present · ${s.slides} slides · started ${ago(s.createdAt)} · used ${ago(s.lastSeenAt)}`;
+          meta.textContent = `${s.present} present · ${deckNames[s.deckId] || s.deckId} (${s.slides} slides) · used ${ago(s.lastSeenAt)}`;
           main.append(name, meta);
 
           const actions = document.createElement('div');

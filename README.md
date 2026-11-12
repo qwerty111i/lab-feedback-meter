@@ -75,8 +75,8 @@ npm run import-slides -- "C:\path\to\deck.pdf"
 That writes `001.png`, `002.png`, … into `./slides`. (Or just drop your own
 image files in `./slides` yourself — they sort naturally.)
 
-> The repo ships **three placeholder slides** ("Slide One/Two/Three") so you can
-> try it immediately. Replace them with your real deck.
+> The repo ships **no slides**, and the deck library starts empty. Add a deck
+> with **Decks → Upload PDF** in the dashboard, or with the command below.
 
 ### 2. Run it
 
@@ -209,6 +209,27 @@ both `+` and `=`.
   start means an empty session — fine if you start fresh each class.
 - $7/month removes both.
 
+### Making uploaded decks survive
+
+Uploaded decks are committed to this repo, so they return with the next deploy.
+That needs two things on Render:
+
+1. **`GITHUB_TOKEN`** — a *fine-grained* token, scoped to **this repository only**,
+   with **Contents: Read and write** and nothing else. Set it in the service's
+   Environment tab; the blueprint already asks for it (`sync: false`).
+2. **Auto-Deploy off** — already set in `render.yaml` (`autoDeploy: false`).
+   Without it, every deck upload would push, rebuild and restart the app **and
+   wipe the live session mid-class**. Deploy code changes with **Manual Deploy**
+   in the Render dashboard instead.
+
+With no token, uploads still work: they live on the server's disk and are lost
+when it restarts. The Decks dialog tells you which mode you are in, and says so
+if a commit fails.
+
+> One shared presenter key means any TA can upload or delete decks, and every
+> commit carries the token owner's name. Deletions are recoverable from git
+> history.
+
 ---
 
 ## Who can see what
@@ -295,7 +316,7 @@ lab-feedback-meter/
 │   └── present.css        dashboard styling (dark + light)
 ├── scripts/
 │   └── import-slides.mjs  PDF → ./slides images
-├── slides/                the shared deck as images (001.png, 002.png, …)
+├── slides/                optional built-in deck — empty unless you import
 ├── data/                  saved sessions (git-ignored)
 ├── test-e2e.mjs           counting behaviour            (npm test)
 ├── test-auth.mjs          who-can-access checks         (npm run test:auth)

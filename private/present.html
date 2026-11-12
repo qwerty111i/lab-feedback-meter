@@ -9,7 +9,6 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="/present.css">
   <script>
-    // Applied before first paint so a light-theme user never sees a dark flash.
     try { if (localStorage.getItem('lfm_theme') === 'light') document.documentElement.classList.add('light'); } catch (e) {}
   </script>
 </head>
@@ -20,7 +19,7 @@
     <span class="chip" id="link"><span class="dot"></span><span id="linktext">connecting</span></span>
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="spacer"></span>
-    <button class="btn outlined" id="upload">Upload deck</button>
+    <button class="btn outlined" id="decks">Decks</button>
     <button class="btn icon" id="showqr" aria-label="Show the join QR code full screen" title="Show the join QR code full screen">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z" fill="currentColor" stroke="none"/><path d="M19 19h2v2h-2z" fill="currentColor" stroke="none"/></svg>
     </button>
@@ -38,10 +37,9 @@
       <div class="canvas">
         <img id="slide" alt="Current slide" hidden>
         <div id="empty" class="empty" hidden>
-          <p><strong>No slides loaded.</strong></p>
-          <p>Use <strong>Upload deck</strong> above — from Google Slides that's <em>File → Download → PDF Document</em>.</p>
-          <p>Or from a terminal:</p>
-          <pre>npm run import-slides -- "C:\path\to\deck.pdf"</pre>
+          <p><strong id="emptytitle">Choose a slide deck</strong></p>
+          <p id="emptysub">Pick one from the library, or upload a PDF. From Google Slides: <em>File → Download → PDF Document</em>.</p>
+          <button class="btn outlined" id="choosedeck">Choose slide deck</button>
         </div>
       </div>
       <div class="navrow">
@@ -51,45 +49,58 @@
         <button class="btn icon" id="next" aria-label="Next slide" title="Next slide">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
-        <button class="btn poll" id="toggle" aria-pressed="true" title="Students can respond — click to pause">Poll slide: On</button>
+        <select class="pick" id="qtype" title="Question type">
+          <option value="comprehension">Comprehension</option>
+          <option value="mcq">Multiple choice</option>
+          <option value="freetext">Free response</option>
+          <option value="number">Number</option>
+        </select>
+        <button class="btn poll" id="openq" aria-pressed="false" title="Ask this question now">Ask students</button>
         <span class="meta" id="posn">slide 0 of 0</span>
       </div>
     </section>
 
     <aside class="side">
-      <section class="card" id="confblock">
-        <div class="cardhead">
-          <h2>Confused on this slide</h2>
-          <span class="hint" id="detail">0 of 0 present</span>
-        </div>
-        <div class="readout"><span class="big" id="pctBig">0<i>%</i></span></div>
-        <div class="meter"><i class="ok" id="mOk"></i><i class="bad" id="mBad"></i></div>
-        <div class="legend">
-          <span><i class="sw ok"></i>Understood</span>
-          <span><i class="sw bad"></i>Confused</span>
-        </div>
+      <section class="card">
+        <div class="cardhead"><h2>Question</h2><span class="hint" id="qstatus">Not asked yet</span></div>
+        <input class="newinput" id="qprompt" type="text" maxlength="200" placeholder="Ask something…" autocomplete="off">
+        <label class="qoptlabel" id="qoptlabel" for="qoptions" hidden>One option per line</label>
+        <textarea class="newinput qoptions" id="qoptions" rows="4" maxlength="1200" hidden placeholder="Yes&#10;No&#10;Not sure"></textarea>
+        <div class="qrow"><button class="btn text" id="qclear">Clear question</button></div>
       </section>
 
       <section class="card">
-        <h2>Notes <span class="count" id="notecount">0</span></h2>
-        <ul class="notes" id="comments"><li class="dim">No notes yet.</li></ul>
+        <div class="cardhead"><h2>Results</h2><span class="hint" id="rsummary">—</span></div>
+        <div id="results" class="results"><p class="dim">No question yet.</p></div>
       </section>
     </aside>
   </main>
+
+  <div class="modal" id="deckmodal" hidden>
+    <div class="modalcard">
+      <h2>Decks</h2>
+      <p class="hintline" id="deckhint">The library is shared. Each session shows one deck.</p>
+      <div id="decklist" class="decklist"></div>
+      <div class="modalfoot">
+        <button class="btn outlined" id="deckupload">Upload PDF</button>
+        <button class="btn text" id="deckclose">Close</button>
+      </div>
+    </div>
+  </div>
 
   <input type="file" id="deckfile" accept="application/pdf,.pdf" hidden>
   <div class="toast" id="toast" hidden></div>
 
   <script>
     const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? String(Math.round(n * 100) / 100) : '—');
 
     // >>> paramFromSearch
     // (test-auth.mjs extracts and tests the function below.)
-    // Read a parameter out of the raw query string.
-    //
-    // NOT URLSearchParams: it decodes "+" as a space, which corrupts a key like
-    // "a+b=" so the socket answers "Not authorised". decodeURIComponent leaves
-    // "+" alone and still handles a percent-encoded ("%2B") key.
+    // Read a parameter out of the raw query string. NOT URLSearchParams, which
+    // decodes "+" as a space. (The presenter key no longer travels in a URL at
+    // all — it is POSTed once and kept in an HttpOnly cookie.)
     function paramFromSearch(search, name) {
       const q = search.startsWith('?') ? search.slice(1) : search;
       const m = new RegExp(`(?:^|&)${name}=([^&]*)`).exec(q);
@@ -98,18 +109,7 @@
     }
     // <<< paramFromSearch
 
-    const KEY = paramFromSearch(location.search, 'key');
     const SESSION = paramFromSearch(location.search, 's');
-
-    // Build URLs with URLSearchParams — safe in this direction: it encodes a
-    // "+" as %2B, which the server decodes back correctly.
-    function withParams(path, extra) {
-      const p = new URLSearchParams();
-      if (KEY) p.set('key', KEY);
-      for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
-      const qs = p.toString();
-      return qs ? `${path}?${qs}` : path;
-    }
 
     let ws = null;
     let state = null;
@@ -118,17 +118,15 @@
     function connect() {
       if (stopped) return;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      // The key rides on the socket URL: it is what authorises this connection
-      // to act as the presenter.
-      const q = KEY ? '?key=' + encodeURIComponent(KEY) : '';
-      ws = new WebSocket(`${proto}//${location.host}/ws${q}`);
+      // No key here: the presenter cookie authorises the socket.
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
       ws.onopen = () => { setLink(true); send({ type: 'join', role: 'presenter', session: SESSION }); };
       ws.onmessage = (e) => {
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.type === 'error') {
           stopped = true;
           setLink(false);
-          $('linktext').textContent = /session/i.test(m.error || '') ? 'No such session' : 'Not authorised';
+          $('linktext').textContent = /session/i.test(m.error || '') ? 'No such session' : 'Not signed in';
           return;
         }
         if (m.type === 'state') { state = m; render(); }
@@ -142,70 +140,282 @@
       $('linktext').textContent = on ? 'Live' : 'Reconnecting';
     }
 
+    // ---- toast ----
+    let toastTimer = null;
+    function showToast(msg, kind, sticky) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.toggle('error', kind === 'error');
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      if (!sticky) toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+    }
+
+    // ---- render ----
     function render() {
       const s = state;
       if (!s) return;
 
-      const t = $('toggle');
-      t.setAttribute('aria-pressed', String(!!s.enabled));
-      t.textContent = `Poll slide: ${s.enabled ? 'On' : 'Off'}`;
-      t.title = s.enabled
-        ? 'Students can respond — click to pause polling'
-        : 'Polling is paused — click to let students respond';
-
       $('stu').textContent = s.students;
       $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
-      if (s.session && s.session.name) {
+      if (s.session) {
         $('sessionname').textContent = s.session.name;
         document.title = `${s.session.name} — CS 2200 Lab Feedback Meter`;
       }
-
-      // Nothing to go back to on the first slide, or forward to on the last.
       $('prev').disabled = !s.slideCount || s.slide <= 0;
       $('next').disabled = !s.slideCount || s.slide >= s.slideCount - 1;
-
-      const hot = !!s.current.alert;
-      $('confblock').classList.toggle('hot', hot);
-      $('pctBig').classList.toggle('hot', hot);
-      $('pctBig').innerHTML = `${s.current.pct}<i>%</i>`;
-      $('detail').textContent = `${s.current.confused} of ${s.students} present · ${s.current.responded} responded`;
-
-      const denom = s.students || 1;
-      $('mOk').style.width = `${(s.current.ok / denom) * 100}%`;
-      $('mBad').style.width = `${(s.current.confused / denom) * 100}%`;
 
       const img = $('slide'), empty = $('empty');
       if (s.files && s.files.length) {
         img.hidden = false; empty.hidden = true;
-        const src = '/slides/' + encodeURIComponent(s.files[s.slide]);
+        const src = `/slides/${encodeURIComponent(s.session.deckId)}/${encodeURIComponent(s.files[s.slide])}`;
         if (img.getAttribute('src') !== src) img.src = src;
       } else {
         img.hidden = true; empty.hidden = false;
+        const hasDeck = !!s.session.deckId;
+        $('emptytitle').textContent = hasDeck ? 'That deck has no slides' : 'Choose a slide deck';
+        $('emptysub').textContent = hasDeck
+          ? 'It is empty. Pick another deck, or upload a PDF.'
+          : 'Pick one from the library, or upload a PDF. From Google Slides: File → Download → PDF Document.';
       }
 
-      renderNotes(s);
+      renderQuestion(s);
+      renderResults(s.question, s.students);
+      renderDecks(s);
     }
 
-    function renderNotes(s) {
-      const ul = $('comments');
-      $('notecount').textContent = s.comments.length;
-      if (!s.comments.length) { ul.innerHTML = '<li class="dim">No notes yet.</li>'; return; }
-      ul.innerHTML = '';
-      for (const c of s.comments.slice(0, 30)) {
-        const li = document.createElement('li');
-        const b = document.createElement('button');
-        b.className = 'nbadge';
-        b.textContent = 's' + String(c.slide + 1).padStart(2, '0');
-        b.title = `Jump to slide ${c.slide + 1}`;
-        b.addEventListener('click', () => send({ type: 'goto', index: c.slide }));
-        const t = document.createElement('span');
-        t.textContent = c.text;
-        li.append(b, t);
-        ul.appendChild(li);
+    function renderQuestion(s) {
+      const q = s.question;
+      const promptEl = $('qprompt');
+      const optEl = $('qoptions');
+      const typeEl = $('qtype');
+
+      // Only mirror the server when the user is not mid-change: a broadcast
+      // arriving between their pick and its round-trip would otherwise snap the
+      // select back and look like the dropdown does nothing.
+      if (q && document.activeElement !== typeEl) typeEl.value = q.type;
+
+      if (document.activeElement !== promptEl) promptEl.value = q ? q.prompt : '';
+      if (document.activeElement !== optEl) optEl.value = q ? q.options.join('\n') : '';
+
+      const showOptions = !!q && q.type === 'mcq';
+      optEl.hidden = !showOptions;
+      $('qoptlabel').hidden = !showOptions;
+
+      const open = !!(q && q.open);
+      const btn = $('openq');
+      btn.setAttribute('aria-pressed', String(open));
+      btn.textContent = open ? 'Stop answers' : 'Ask students';
+      btn.title = open ? 'Stop accepting answers' : 'Ask this question now';
+      $('qstatus').textContent = open ? 'Asking now' : q ? 'Paused' : 'Not asked yet';
+    }
+
+    function renderResults(q, present) {
+      const el = $('results');
+      if (!q) {
+        el.innerHTML = '<p class="dim">No question yet.</p>';
+        $('rsummary').textContent = '—';
+        return;
+      }
+      const r = q.results || {};
+      $('rsummary').textContent = `${r.answered || 0} of ${present} answered`;
+
+      if (q.type === 'comprehension') {
+        const ok = r.ok || 0, no = r.no || 0, total = ok + no || 1;
+        el.innerHTML =
+          `<div class="rrow"><span class="sw ok"></span><span class="rlabel">Understood</span><b>${ok}</b></div>` +
+          `<div class="rrow"><span class="sw no"></span><span class="rlabel">Not yet</span><b>${no}</b></div>` +
+          `<div class="meter"><i class="ok" style="width:${(ok / total) * 100}%"></i><i class="no" style="width:${(no / total) * 100}%"></i></div>`;
+        return;
+      }
+
+      if (q.type === 'mcq') {
+        const counts = r.counts || [];
+        const total = counts.reduce((a, b) => a + b, 0) || 1;
+        el.innerHTML = q.options.length
+          ? q.options.map((o, i) =>
+              `<div class="rrow"><span class="rlabel">${esc(o)}</span><b>${counts[i] || 0}</b></div>` +
+              `<div class="meter thin"><i class="accent" style="width:${((counts[i] || 0) / total) * 100}%"></i></div>`).join('')
+          : '<p class="dim">Add one option per line in the Question box.</p>';
+        return;
+      }
+
+      if (q.type === 'number') {
+        if (!r.count) { el.innerHTML = '<p class="dim">No numbers yet.</p>'; return; }
+        el.innerHTML =
+          `<div class="stats">` +
+          `<div><span>mean</span><b>${fmt(r.mean)}</b></div>` +
+          `<div><span>median</span><b>${fmt(r.median)}</b></div>` +
+          `<div><span>low</span><b>${fmt(r.min)}</b></div>` +
+          `<div><span>high</span><b>${fmt(r.max)}</b></div>` +
+          `</div>` +
+          `<div class="chips">${r.values.map((v) => `<span class="ans">${fmt(v)}</span>`).join('')}</div>`;
+        return;
+      }
+
+      const items = r.items || [];
+      el.innerHTML = items.length
+        ? `<ul class="answers">${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+        : '<p class="dim">No answers yet.</p>';
+    }
+
+    function renderDecks(s) {
+      const list = $('decklist');
+      const currentId = s.session && s.session.deckId;
+      const decks = s.decks || [];
+      $('deckhint').textContent = s.persist === 'git'
+        ? 'The library is shared. Each session shows one deck. Decks are saved to GitHub, so they survive restarts.'
+        : 'The library is shared. Each session shows one deck. Decks live only on this server — they are lost if it restarts.';
+      list.innerHTML = decks.map((d) =>
+        `<div class="deckrow${d.id === currentId ? ' current' : ''}">` +
+        `<button class="deckpick" data-id="${esc(d.id)}">` +
+        `<span class="deckname">${esc(d.name)}</span>` +
+        `<span class="deckmeta">${d.slides} slide${d.slides === 1 ? '' : 's'}${d.builtin ? ' · built-in' : ''}${d.id === currentId ? ' · showing' : ''}</span>` +
+        `</button>` +
+        (d.builtin ? '' : `<button class="btn text deckdel" data-id="${esc(d.id)}">Delete</button>`) +
+        `</div>`).join('');
+
+      for (const b of list.querySelectorAll('.deckpick')) {
+        b.onclick = () => { send({ type: 'set-deck', deckId: b.dataset.id }); closeDecks(); };
+      }
+      for (const b of list.querySelectorAll('.deckdel')) {
+        b.onclick = () => deleteDeck(b.dataset.id);
       }
     }
 
-    // ---- theme ----
+    // ---- decks ----
+    function openDecks() { $('deckmodal').hidden = false; }
+    function closeDecks() { $('deckmodal').hidden = true; }
+
+    $('decks').onclick = openDecks;
+    $('choosedeck').onclick = openDecks;
+    $('deckclose').onclick = closeDecks;
+    $('deckmodal').addEventListener('click', (e) => { if (e.target === $('deckmodal')) closeDecks(); });
+
+    async function deleteDeck(id) {
+      if (!confirm('Delete this deck? A session showing it will have no deck until you pick another.')) return;
+      const r = await fetch(`/api/decks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      let j = {};
+      try { j = await r.json(); } catch (e) { /* not json */ }
+      if (!r.ok) { showToast('Could not delete that deck.', 'error'); return; }
+      if (j.gitProblem) showToast(`Deck deleted, but not removed from GitHub: ${j.gitProblem}`, 'error');
+      else showToast('Deck deleted.');
+    }
+
+    $('deckupload').onclick = () => $('deckfile').click();
+    $('deckfile').onchange = () => {
+      const file = $('deckfile').files[0];
+      $('deckfile').value = '';
+      if (file) uploadDeck(file);
+    };
+
+    function uploadDeck(file) {
+      const name = file.name.replace(/\.pdf$/i, '').slice(0, 60);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/decks?name=${encodeURIComponent(name)}`);
+      xhr.setRequestHeader('content-type', 'application/pdf');
+
+      showToast(`Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`, 'ok', true);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) showToast(`Uploading ${Math.round((e.loaded / e.total) * 100)}%…`, 'ok', true);
+      };
+      xhr.upload.onload = () => showToast('Uploaded — rendering slides…', 'ok', true);
+
+      xhr.onload = () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch (e) { /* not json */ }
+        if (xhr.status === 200) {
+          const suffix = r.saved
+            ? ' Saved to GitHub.'
+            : r.gitProblem
+              ? ` Not saved to GitHub: ${r.gitProblem}`
+              : '';
+          showToast(`Deck added — ${r.slides} slides. Showing it now.${suffix}`, r.gitProblem ? 'error' : 'ok');
+          send({ type: 'set-deck', deckId: r.id });
+          closeDecks();
+        } else {
+          showToast(`Upload failed: ${r.error || 'HTTP ' + xhr.status}`, 'error');
+        }
+      };
+      xhr.onerror = () => showToast('Upload failed — connection error', 'error');
+      xhr.send(file);
+    }
+
+    // ---- question controls ----
+    //
+    // The composer describes the question; one button asks it. The type select
+    // has NO side effects — it is only read when a question is created, and it
+    // is disabled while one exists, so picking a type can never silently wipe
+    // collected answers. To ask a different type: Clear, pick, Ask.
+    const splitOptions = () => $('qoptions').value.split('\n').map((o) => o.trim()).filter(Boolean).slice(0, 8);
+
+    const askPayload = () => ({
+      type: 'question',
+      action: 'create',
+      question: {
+        type: $('qtype').value,
+        prompt: $('qprompt').value,
+        options: splitOptions(),
+      },
+    });
+
+    // Changing the type starts a question of that type. It only asks first when
+    // answers would actually be lost, which is the only case worth interrupting.
+    $('qtype').onchange = () => {
+      const q = state && state.question;
+      // No question yet: the select just decides what "Ask students" will create.
+      if (!q) return;
+
+      const answered = (q.results && q.results.answered) || 0;
+      if (answered > 0) {
+        const plural = answered === 1 ? '' : 's';
+        if (!confirm(`Change to a different type of question? That clears the ${answered} answer${plural} collected so far.`)) {
+          $('qtype').value = q.type;
+          return;
+        }
+      }
+      const wasOpen = !!q.open;
+      send(askPayload());
+      if (wasOpen) send({ type: 'question', action: 'open' });
+      if (answered > 0) showToast('New question started — the previous answers were cleared.');
+    };
+
+    $('openq').onclick = () => {
+      const q = state && state.question;
+      if (q && q.open) { send({ type: 'question', action: 'close' }); return; }
+      if (q) { send({ type: 'question', action: 'open' }); return; }
+      send(askPayload());
+      send({ type: 'question', action: 'open' });
+    };
+
+    $('qprompt').addEventListener('change', () => {
+      if (state && state.question) {
+        send({ type: 'question', action: 'update', question: { prompt: $('qprompt').value } });
+      }
+    });
+    $('qoptions').addEventListener('change', () => {
+      if (state && state.question) {
+        send({ type: 'question', action: 'update', question: { options: splitOptions() } });
+      }
+    });
+    $('qclear').onclick = () => send({ type: 'question', action: 'clear' });
+
+    // ---- navigation and chrome ----
+    $('prev').onclick = () => send({ type: 'goto', index: state.slide - 1 });
+    $('next').onclick = () => send({ type: 'goto', index: state.slide + 1 });
+    $('reset').onclick = () => {
+      if (confirm('Clear the current question and go back to slide 1?')) send({ type: 'reset' });
+    };
+    $('showqr').onclick = () => window.open(`/qr?s=${encodeURIComponent(SESSION)}`, '_blank', 'noopener');
+    $('sessions').onclick = () => { location.href = '/present'; };
+
+    document.addEventListener('keydown', (e) => {
+      const tag = e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); send({ type: 'goto', index: state.slide + 1 }); }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); send({ type: 'goto', index: state.slide - 1 }); }
+    });
+
     function paintTheme() {
       const light = document.documentElement.classList.contains('light');
       const label = light ? 'Switch to dark theme' : 'Switch to light theme';
@@ -220,67 +430,8 @@
     };
     paintTheme();
 
-    // ---- deck upload ----
-    // The PDF is POSTed as the raw request body, so the server needs no
-    // multipart parser. XHR rather than fetch, because it reports progress.
-    let toastTimer = null;
-    function showToast(msg, kind, sticky) {
-      const el = $('toast');
-      el.textContent = msg;
-      el.classList.toggle('error', kind === 'error');
-      el.hidden = false;
-      clearTimeout(toastTimer);
-      if (!sticky) toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
-    }
-
-    $('upload').onclick = () => $('deckfile').click();
-    $('showqr').onclick = () => window.open(withParams('/qr', { s: SESSION }), '_blank', 'noopener');
-    $('sessions').onclick = () => { location.href = withParams('/present'); };
-
-    $('deckfile').onchange = () => {
-      const file = $('deckfile').files[0];
-      $('deckfile').value = ''; // so re-picking the same file fires again
-      if (file) uploadDeck(file);
-    };
-
-    function uploadDeck(file) {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/deck' + (KEY ? '?key=' + encodeURIComponent(KEY) : ''));
-      xhr.setRequestHeader('content-type', 'application/pdf');
-
-      showToast(`Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`, 'ok', true);
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) showToast(`Uploading ${Math.round((e.loaded / e.total) * 100)}%…`, 'ok', true);
-      };
-      xhr.upload.onload = () => showToast('Uploaded — rendering slides…', 'ok', true);
-
-      xhr.onload = () => {
-        let r = {};
-        try { r = JSON.parse(xhr.responseText); } catch (e) { /* not json */ }
-        if (xhr.status === 200) showToast(`Deck loaded — ${r.slides} slides. Session restarted.`);
-        else showToast(`Upload failed: ${r.error || 'HTTP ' + xhr.status}`, 'error');
-      };
-      xhr.onerror = () => showToast('Upload failed — connection error', 'error');
-      xhr.send(file);
-    }
-
-    $('prev').onclick = () => send({ type: 'goto', index: state.slide - 1 });
-    $('next').onclick = () => send({ type: 'goto', index: state.slide + 1 });
-    $('toggle').onclick = () => send({ type: 'set-enabled', enabled: !state.enabled });
-    $('reset').onclick = () => {
-      if (confirm('Clear all responses and notes, and go back to slide 1?')) send({ type: 'reset' });
-    };
-
-    document.addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); send({ type: 'goto', index: state.slide + 1 }); }
-      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); send({ type: 'goto', index: state.slide - 1 }); }
-    });
-
-    // Keeps a free host from dozing off: Render's free tier spins a service down
-    // after 15 minutes without inbound traffic, and it counts WebSocket messages
-    // as traffic. The inbound message is the whole point — the server has nothing
-    // to do with it. 60s leaves a 15x margin under that window.
+    // Keeps a free host awake: Render sleeps after 15 minutes without inbound
+    // traffic, and it counts WebSocket messages as traffic.
     setInterval(() => send({ type: 'heartbeat' }), 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) send({ type: 'heartbeat' }); });
 

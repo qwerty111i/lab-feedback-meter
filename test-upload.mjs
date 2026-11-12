@@ -1,5 +1,4 @@
-// Deck upload tests: who may upload, what is rejected, that the new deck
-// replaces and prunes the old one, and that a new deck restarts the session.
+// The deck library: who may upload, what is rejected, and what deleting does.
 //
 //   npm run test:upload
 
@@ -12,12 +11,13 @@ import WebSocket from 'ws';
 import { makeDeckPdf, writeSlides } from './test-helpers.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 4100 + Math.floor(Math.random() * 300);
-const KEY = 'upload-test+key=';
-const TMP = path.join(os.tmpdir(), `lfm-upload-${process.pid}`);
-const SLIDES = path.join(TMP, 'slides');
-const DATA = path.join(TMP, 'data');
+const PORT = 4100 + Math.floor(Math.random() * 200);
 const BASE = `http://127.0.0.1:${PORT}`;
+const KEY = 'upload-test+key=';
+const TMP = path.join(os.tmpdir(), `lfm-decks-${process.pid}`);
+const SLIDES = path.join(TMP, 'slides');
+const DECKS = path.join(TMP, 'decks');
+const DATA = path.join(TMP, 'data');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
@@ -26,127 +26,163 @@ const ok = (cond, msg) => {
   if (!cond) failures++;
 };
 
-writeSlides(SLIDES, 3);
+writeSlides(SLIDES, 3); // so there is a built-in deck to protect
 
 const server = spawn(process.execPath, ['server.js'], {
   cwd: root,
-  env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, SLIDES_DIR: SLIDES, PRESENTER_KEY: KEY },
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    DATA_DIR: DATA,
+    DECKS_DIR: DECKS,
+    SLIDES_DIR: SLIDES,
+    PRESENTER_KEY: KEY,
+  },
   stdio: 'ignore',
 });
+
+let cookie = '';
+const authed = (opts = {}) => ({ ...opts, headers: { ...(opts.headers || {}), cookie } });
+
+async function status(p, opts) {
+  try {
+    return (await fetch(BASE + p, { redirect: 'manual', ...opts })).status;
+  } catch {
+    return 0;
+  }
+}
 
 async function waitForServer(ms = 20000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     try {
-      const r = await fetch(`${BASE}/`);
-      if (r.ok) return true;
-    } catch {
-      /* not up yet */
-    }
+      if ((await fetch(`${BASE}/`)).ok) return true;
+    } catch { /* not up yet */ }
     await sleep(150);
   }
   return false;
 }
 
-let SESSION = '';
-const state = async (code) => (await fetch(`${BASE}/api/state?key=${KEY}&s=${code || SESSION}`)).json();
-const makeSession = async (name) =>
-  (await fetch(`${BASE}/api/sessions?key=${KEY}`, {
+const decks = async () => (await (await fetch(`${BASE}/api/decks`, { headers: { cookie } })).json()).decks;
+const upload = async (buf, name) =>
+  fetch(`${BASE}/api/decks?name=${encodeURIComponent(name)}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
-  })).json();
-const slideCode = async (name) => {
-  try {
-    return (await fetch(`${BASE}/slides/${name}`)).status;
-  } catch {
-    return 0;
-  }
-};
-
-async function upload(body, contentType, key = KEY) {
-  const q = key === null ? '' : `?key=${key}`;
-  const r = await fetch(`${BASE}/api/deck${q}`, {
-    method: 'POST',
-    headers: { 'content-type': contentType },
-    body,
+    headers: { cookie, 'content-type': 'application/pdf' },
+    body: buf,
   });
-  let json = null;
-  try {
-    json = await r.json();
-  } catch {
-    /* not json */
-  }
-  return { status: r.status, json };
+
+function presenterSocket() {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { cookie } });
+  const msgs = [];
+  const waiters = [];
+  ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    msgs.push(m);
+    for (const w of waiters.slice()) {
+      if (w.pred(m)) {
+        waiters.splice(waiters.indexOf(w), 1);
+        w.resolve(m);
+      }
+    }
+  });
+  ws.on('error', () => {});
+  return {
+    ws,
+    open: () => new Promise((res) => ws.on('open', res)),
+    send: (o) => ws.send(JSON.stringify(o)),
+    wait: (pred, ms = 5000) =>
+      new Promise((resolve, reject) => {
+        const w = { pred, resolve };
+        waiters.push(w);
+        setTimeout(() => {
+          const i = waiters.indexOf(w);
+          if (i >= 0) {
+            waiters.splice(i, 1);
+            reject(new Error('timeout'));
+          }
+        }, ms);
+      }),
+  };
 }
 
 try {
   if (!(await waitForServer())) throw new Error('server did not start');
 
-  // Two sessions, to prove an upload resets every session (the deck is shared).
-  SESSION = (await makeSession('upload A')).code;
-  const SESSION_B = (await makeSession('upload B')).code;
+  const login = await fetch(`${BASE}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: KEY }),
+  });
+  cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+  ok(!!cookie, 'signed in');
+  ok((await decks()).length === 1, 'the library starts with just the built-in deck');
+
+  // ---------- who may upload, and what is refused ----------
   ok(
-    /^[A-Z0-9]{6}$/.test(SESSION || '') && /^[A-Z0-9]{6}$/.test(SESSION_B || ''),
-    `created two sessions (${SESSION}, ${SESSION_B})`,
+    (await status('/api/decks', { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: 'x' })) === 401,
+    'uploading without the cookie is refused',
   );
 
-  const before = await state();
-  ok(before.slideCount === 3, `started with the 3 fixture slides (got ${before.slideCount})`);
+  const notPdf = await fetch(`${BASE}/api/decks?name=X`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'text/plain' },
+    body: 'hello',
+  });
+  ok(notPdf.status === 400, `a non-PDF body is rejected (${notPdf.status})`);
 
-  // ---- who may upload ----
-  const noKey = await upload(makeDeckPdf(['x']), 'application/pdf', null);
-  ok(noKey.status === 401, `upload without a key is refused (got ${noKey.status})`);
-  const wrongKey = await upload(makeDeckPdf(['x']), 'application/pdf', 'nope');
-  ok(wrongKey.status === 401, `upload with a wrong key is refused (got ${wrongKey.status})`);
+  const corrupt = await fetch(`${BASE}/api/decks?name=X`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/pdf' },
+    body: Buffer.from('this is definitely not a pdf'),
+  });
+  ok(corrupt.status === 500, `a corrupt PDF fails cleanly (${corrupt.status})`);
+  ok((await decks()).length === 1, 'and the library is left alone');
 
-  // ---- what is rejected ----
-  const notPdf = await upload('hello', 'text/plain');
-  ok(notPdf.status === 400, `a non-PDF body is rejected (got ${notPdf.status})`);
-  const garbage = await upload(Buffer.from('not really a pdf at all'), 'application/pdf');
-  ok(garbage.status === 500 && /could not read/.test(garbage.json?.error || ''), 'a corrupt PDF fails cleanly, not fatally');
-  ok((await state()).slideCount === 3, 'a failed upload leaves the existing deck alone');
+  // ---------- a real upload ----------
+  const up = await upload(makeDeckPdf(['One', 'Two', 'Three', 'Four', 'Five']), 'FivePage');
+  const upBody = await up.json();
+  ok(up.status === 200 && upBody.slides === 5, `a 5 page PDF loads (${upBody.slides} slides)`);
 
-  // ---- a real upload ----
-  const five = await upload(makeDeckPdf(['Test 1', 'Test 2', 'Test 3', 'Test 4', 'Test 5']), 'application/pdf');
-  ok(five.status === 200 && five.json?.slides === 5, `a 5 page PDF loads (status ${five.status}, slides ${five.json?.slides})`);
-  ok((await state()).slideCount === 5, 'the dashboard now reports 5 slides');
-  ok((await slideCode('005.png')) === 200, 'the new slide images are served');
-  ok((await slideCode('003.png')) === 200, 'and the overlapping ones are kept');
+  const after = await decks();
+  ok(after.length === 2, `it joins the library (${after.length} decks)`);
+  ok(after.some((d) => d.id === upBody.id && d.slides === 5), 'with its name and slide count');
+  ok(after.every((d) => d.id !== upBody.id || d.name === 'FivePage'), 'named from the upload');
+  ok((await status(`/slides/${upBody.id}/001.png`)) === 200, 'its slides are served');
+  ok((await status(`/slides/${upBody.id}/006.png`)) === 404, 'but only the pages that exist');
 
-  // ---- a new deck restarts the session, and prunes the old images ----
-  const student = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
-  await new Promise((res) => student.on('open', res));
-  student.send(JSON.stringify({ type: 'join', role: 'student', token: 'tok-up', session: SESSION }));
-  await sleep(250);
-  student.send(JSON.stringify({ type: 'respond', value: 'confused' }));
-  await sleep(250);
-  ok((await state()).current.confused === 1, 'a student response registers before the upload');
+  // ---------- a session can show it ----------
+  const made = await (await fetch(`${BASE}/api/sessions`, authed({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'decks' }),
+  }))).json();
+  const S = made.code;
 
-  const other = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
-  await new Promise((res) => other.on('open', res));
-  other.send(JSON.stringify({ type: 'join', role: 'student', token: 'tok-up2', session: SESSION_B }));
-  await sleep(250);
-  other.send(JSON.stringify({ type: 'respond', value: 'confused' }));
-  await sleep(250);
-  ok((await state(SESSION_B)).current.confused === 1, 'the other session keeps its own responses');
+  const p = presenterSocket();
+  await p.open();
+  p.send({ type: 'join', role: 'presenter', session: S });
+  await p.wait((m) => m.type === 'state' && 'decks' in m);
+  p.send({ type: 'set-deck', deckId: upBody.id });
+  const showing = await p.wait((m) => m.type === 'state' && m.slideCount === 5);
+  ok(showing.session.deckId === upBody.id, 'a session can choose it');
+  ok(showing.files.length === 5, 'and gets its slides');
 
-  const two = await upload(makeDeckPdf(['Only one', 'Only two']), 'application/pdf');
-  ok(two.status === 200 && two.json?.slides === 2, `a 2 page PDF replaces it (slides ${two.json?.slides})`);
-  const after = await state();
-  ok(after.slideCount === 2, `slide count follows the new deck (got ${after.slideCount})`);
-  ok(after.slide === 0, 'the new deck starts at slide 1');
-  ok(after.current.confused === 0 && after.current.responded === 0, 'the session is reset for the new deck');
-  const afterB = await state(SESSION_B);
-  ok(
-    afterB.current.confused === 0 && afterB.slideCount === 2,
-    'and so is every other session, because the deck is shared',
-  );
-  ok((await slideCode('003.png')) === 404, 'images from the old deck are pruned');
-  ok((await slideCode('002.png')) === 200, 'the remaining images are still served');
+  // ---------- deleting ----------
+  const delBuiltin = await fetch(`${BASE}/api/decks/builtin`, { method: 'DELETE', headers: { cookie } });
+  ok(delBuiltin.status === 400, `the built-in deck cannot be deleted (${delBuiltin.status})`);
+  const delMissing = await fetch(`${BASE}/api/decks/NOPE`, { method: 'DELETE', headers: { cookie } });
+  ok(delMissing.status === 404, `deleting an unknown deck is a 404 (${delMissing.status})`);
 
-  student.close();
-  other.close();
+  const del = await fetch(`${BASE}/api/decks/${upBody.id}`, { method: 'DELETE', headers: { cookie } });
+  ok(del.status === 200, `the deck is deleted (${del.status})`);
+  ok((await decks()).length === 1, 'and leaves the library');
+  ok((await status(`/slides/${upBody.id}/001.png`)) === 404, 'its slides stop being served');
+
+  const st = await (await fetch(`${BASE}/api/state?s=${S}`, { headers: { cookie } })).json();
+  ok(st.session.deckId === null, 'a session showing it is cleared to no deck');
+  ok(st.slideCount === 0, 'and has no slides');
+
+  try { p.ws.close(); } catch { /* ignore */ }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);
   failures++;
@@ -156,5 +192,5 @@ try {
   fs.rmSync(TMP, { recursive: true, force: true });
 }
 
-console.log(`\n${failures === 0 ? 'ALL UPLOAD TESTS PASSED' : failures + ' TEST(S) FAILED'}`);
+console.log(`\n${failures === 0 ? 'ALL DECK TESTS PASSED' : failures + ' TEST(S) FAILED'}`);
 process.exit(failures === 0 ? 0 : 1);

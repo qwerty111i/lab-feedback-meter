@@ -1,9 +1,7 @@
-// Standalone end-to-end test. Spawns its own server, drives a presenter and
-// three students over WebSocket, and checks the counting rules.
+// End-to-end tests for the current model: cookie sign-in, sessions, the four
+// question types, and the deck library.
 //
 //   npm test
-//
-// Needs at least one file in ./slides (the repo ships three placeholder slides).
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,13 +9,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { writeSlides } from './test-helpers.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3300 + Math.floor(Math.random() * 400);
-// Its own data directory, so a server you already have running cannot leak
-// saved session state into this test.
-const DATA_DIR = path.join(os.tmpdir(), `lfm-test-${process.pid}`);
 const BASE = `http://127.0.0.1:${PORT}`;
+const KEY = 'e2e-key+1='; // a "+" in the key, as a real generated key can have
+const TMP = path.join(os.tmpdir(), `lfm-e2e-${process.pid}`);
+const SLIDES = path.join(TMP, 'slides');
+const DATA = path.join(TMP, 'data');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;
@@ -26,10 +26,53 @@ const ok = (cond, msg) => {
   if (!cond) failures++;
 };
 
+writeSlides(SLIDES, 4);
+
+const server = spawn(process.execPath, ['server.js'], {
+  cwd: root,
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    DATA_DIR: DATA,
+    DECKS_DIR: path.join(TMP, 'decks'),
+    SLIDES_DIR: SLIDES,
+    PRESENTER_KEY: KEY,
+  },
+  stdio: 'ignore',
+});
+
+let cookie = '';
+
+async function api(p, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (cookie) headers.cookie = cookie;
+  return fetch(BASE + p, { ...opts, headers, redirect: 'manual' });
+}
+
+async function json(p, opts) {
+  const r = await api(p, opts);
+  let body = null;
+  try { body = await r.json(); } catch { /* not json */ }
+  return { status: r.status, body };
+}
+
+async function waitForServer(ms = 20000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      const r = await fetch(`${BASE}/`);
+      if (r.ok) return true;
+    } catch { /* not up yet */ }
+    await sleep(150);
+  }
+  return false;
+}
+
 function client(name) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, cookie ? { headers: { cookie } } : {});
   const msgs = [];
   const waiters = [];
+  let closed = false;
   ws.on('message', (d) => {
     const m = JSON.parse(d.toString());
     msgs.push(m);
@@ -40,18 +83,21 @@ function client(name) {
       }
     }
   });
+  ws.on('close', () => { closed = true; });
+  ws.on('error', () => {});
   return {
     name,
+    ws,
+    msgs,
+    isClosed: () => closed,
     open: () => new Promise((res) => ws.on('open', res)),
     send: (o) => ws.send(JSON.stringify(o)),
     last: (t) => [...msgs].reverse().find((m) => m.type === t),
-    // By default only messages arriving after this call can satisfy the
-    // predicate, so a stale earlier state can never produce a false pass.
-    // Pass allowPast for events that may already have arrived (e.g. join-info).
-    wait: (pred, { ms = 5000, allowPast = false } = {}) =>
+    // Only messages arriving AFTER this call can satisfy the predicate, so a
+    // stale earlier state can never produce a false pass.
+    wait: (pred, ms = 5000) =>
       new Promise((resolve, reject) => {
-        const from = allowPast ? 0 : msgs.length;
-        const hit = msgs.slice(from).find(pred);
+        const hit = msgs.slice(msgs.length).find(pred);
         if (hit) return resolve(hit);
         const w = { pred, resolve };
         waiters.push(w);
@@ -63,43 +109,56 @@ function client(name) {
           }
         }, ms);
       }),
-    close: () => ws.close(),
   };
-}
-
-const server = spawn(process.execPath, ['server.js'], {
-  cwd: root,
-  env: { ...process.env, PORT: String(PORT), DATA_DIR },
-  stdio: 'ignore',
-});
-
-async function waitForServer(ms = 15000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    try {
-      const r = await fetch(`${BASE}/`);
-      if (r.ok) return true;
-    } catch {
-      /* not up yet */
-    }
-    await sleep(150);
-  }
-  return false;
 }
 
 try {
   if (!(await waitForServer())) throw new Error('server did not start');
 
-  // Sessions own the live state. The deck is shared, so the slide assertions
-  // below are unchanged — but every client must name its session.
-  const made = await (await fetch(`${BASE}/api/sessions`, {
+  // ---------- sign in ----------
+  const bad = await json('/api/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'nope' }),
+  });
+  ok(bad.status === 401, `a wrong key is refused (${bad.status})`);
+
+  const good = await api('/api/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: KEY }),
+  });
+  const setCookie = good.headers.get('set-cookie') || '';
+  cookie = setCookie.split(';')[0];
+  ok(good.status === 200 && /^lfm_key=/.test(cookie), 'the right key sets a presenter cookie');
+  ok(/HttpOnly/i.test(setCookie), 'the cookie is HttpOnly');
+  ok(/SameSite=Strict/i.test(setCookie), 'the cookie is SameSite=Strict');
+
+  const gate = await fetch(`${BASE}/present`, { redirect: 'manual' });
+  const gateHtml = await gate.text();
+  ok(gate.status === 200 && /Enter the presenter key/.test(gateHtml), 'without the cookie, /present is the sign-in card');
+  ok(!/id="deckmodal"/.test(gateHtml), 'and it does not leak the dashboard markup');
+
+  const withCookie = await (await api('/present')).text();
+  ok(/id="newname"/.test(withCookie), 'with the cookie, /present is the session chooser');
+
+  const anonSessions = await fetch(`${BASE}/api/sessions`);
+  ok(anonSessions.status === 401, 'the sessions API needs the cookie');
+
+  // ---------- sessions ----------
+  const made = await json('/api/sessions', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: 'e2e' }),
-  })).json();
-  const SESSION = made.code;
+  });
+  const SESSION = made.body.code;
   ok(/^[A-Z0-9]{6}$/.test(SESSION || ''), `created a session (${SESSION})`);
+  ok(
+    /id="deckmodal"/.test(await (await api(`/present?s=${SESSION}`)).text()),
+    'a session dashboard is served to a signed-in presenter',
+  );
 
+  // ---------- clients ----------
   const p = client('presenter');
   const a = client('studentA');
   const b = client('studentB');
@@ -110,117 +169,122 @@ try {
   b.send({ type: 'join', role: 'student', token: 'tok-B', session: SESSION });
 
   const s0 = await p.wait((m) => m.type === 'state' && m.students >= 2);
-  const slideCount = s0.slideCount;
-  ok(slideCount >= 1, `deck has slides (found ${slideCount})`);
-  ok(s0.files.length === slideCount, 'presenter receives one filename per slide');
-  ok(typeof s0.counts[0] === 'object' && 'confused' in s0.counts[0], 'per-slide counts carry ok/confused');
+  ok(s0.slideCount === 0 && s0.session.deckId === null, 'a new session starts with no deck chosen');
+  ok(/\/s\/[A-Z0-9]{6}$/.test(s0.joinUrl || ''), `joinUrl is the session link (${s0.joinUrl})`);
+  ok(Array.isArray(s0.decks) && s0.decks.some((d) => d.id === 'builtin'), 'the deck library is listed');
+  ok(s0.question === null, 'a new session has no question');
 
-  ok(/^https?:\/\/.+\/s\/[A-Z0-9]+\/?$/.test(s0.joinUrl || ''), `joinUrl is the session link: ${s0.joinUrl}`);
-  ok(!!s0.session && s0.session.code === SESSION, 'the snapshot names its session');
+  p.send({ type: 'set-deck', deckId: 'builtin' });
+  const s1 = await p.wait((m) => m.type === 'state' && m.slideCount === 4);
+  ok(s1.slideCount === 4, `choosing a deck brings its slides (got ${s1.slideCount})`);
+  ok(s1.session.deckId === 'builtin', 'and the session remembers which deck it is showing');
 
-  // One confused out of two present.
-  a.send({ type: 'respond', value: 'confused' });
-  const s1 = await p.wait((m) => m.type === 'state' && m.current.confused === 1);
-  ok(s1.current.pct === 50, `1 of 2 confused = 50% (got ${s1.current.pct})`);
-  ok(s1.current.alert === false, 'no alert with only 2 students (threshold is 3)');
+  // ---------- comprehension ----------
+  p.send({ type: 'question', action: 'create', question: { type: 'comprehension', prompt: 'How was that?' } });
+  p.send({ type: 'question', action: 'open' });
+  const q0 = await p.wait((m) => m.type === 'state' && m.question && m.question.open);
+  ok(q0.question.type === 'comprehension', 'a comprehension question opens');
+  const QID = q0.question.id;
 
-  // "Understood" is counted separately and does not move the confused %.
-  b.send({ type: 'respond', value: 'ok' });
-  const s2 = await p.wait((m) => m.type === 'state' && m.current.ok === 1);
-  ok(s2.current.confused === 1 && s2.current.ok === 1, 'understood and confused are tracked separately');
-  ok(s2.current.responded === 2, `responded = 2 (got ${s2.current.responded})`);
-  ok(s2.current.pct === 50, `% confused is confused ÷ present, unchanged by "understood" (got ${s2.current.pct})`);
-  ok(s2.counts[0].ok === 1 && s2.counts[0].confused === 1, 'per-slide tally carries both values');
+  const seen = await a.wait((m) => m.type === 'state' && m.question);
+  ok(seen.question.type === 'comprehension' && seen.question.prompt === 'How was that?', 'students see the open question');
+  ok(!('results' in seen.question), 'and never see the results');
 
-  // A note, and switching sides.
-  a.send({ type: 'respond', value: 'confused', comment: 'stuck on step 3' });
-  const s3 = await p.wait((m) => m.type === 'state' && m.comments.length === 1);
-  ok(s3.comments[0].text === 'stuck on step 3', 'comment text captured');
-  ok(s3.comments[0].slide === 0, 'comment tagged to slide 1');
+  a.send({ type: 'answer', questionId: QID, value: 'ok' });
+  b.send({ type: 'answer', questionId: QID, value: 'no' });
+  const r1 = await p.wait((m) => m.type === 'state' && m.question && m.question.results.answered === 2);
+  ok(r1.question.results.ok === 1 && r1.question.results.no === 1, `counts split 1 / 1 (got ${r1.question.results.ok} / ${r1.question.results.no})`);
 
-  a.send({ type: 'respond', value: 'ok' });
-  const s4 = await p.wait((m) => m.type === 'state' && m.current.confused === 0);
-  ok(s4.current.ok === 2, 'switching from confused to understood moves the student between tallies');
-  a.send({ type: 'respond', value: 'confused' });
-  await p.wait((m) => m.type === 'state' && m.current.confused === 1);
-
-  // Clearing.
-  b.send({ type: 'respond', value: null });
-  const s5 = await p.wait((m) => m.type === 'state' && m.current.ok === 0);
-  ok(s5.current.responded === 1, 'clearing a response removes it (one response left)');
-  b.send({ type: 'respond', value: 'confused' });
-  await p.wait((m) => m.type === 'state' && m.current.confused === 2);
-
-  // A third student makes 3, so the alert can fire.
-  const c = client('studentC');
-  await c.open();
-  c.send({ type: 'join', role: 'student', token: 'tok-C', session: SESSION });
-  const s6 = await p.wait((m) => m.type === 'state' && m.students >= 3 && m.current.confused === 2);
-  ok(s6.current.pct === 67, `2 of 3 = 67% (got ${s6.current.pct})`);
-  c.send({ type: 'respond', value: 'confused' });
-  const s7 = await p.wait((m) => m.type === 'state' && m.current.confused === 3);
-  ok(s7.current.alert === true, 'alert fires at 3 students / 100%');
-
-  const before = s7.current.confused;
-  b.send({ type: 'respond', value: 'confused' });
+  a.send({ type: 'answer', questionId: QID, value: 'ok' });
   await sleep(200);
-  ok(p.last('state').current.confused === before, 'repeating the same response is not double-counted');
+  const r1b = p.last('state').question.results;
+  ok(r1b.answered === 2 && r1b.ok === 1, 'repeating the same answer is not double-counted');
 
-  // Navigation keeps per-slide tallies.
-  if (slideCount >= 2) {
-    p.send({ type: 'goto', index: 1 });
-    const aSlide = await a.wait((m) => m.type === 'state' && m.slide === 1);
-    ok(aSlide.slide === 1, 'student follows the slide change');
-    const s8 = await p.wait((m) => m.type === 'state' && m.slide === 1 && m.current.confused === 0);
-    ok(s8.current.confused === 0, 'a new slide starts with nothing marked');
-    ok(s8.counts[0].confused === 3, `previous slide keeps its tally: ${s8.counts[0].confused}`);
-  }
+  a.send({ type: 'answer', questionId: QID, value: null });
+  const r2 = await p.wait((m) => m.type === 'state' && m.question.results.ok === 0);
+  ok(r2.question.results.answered === 1, 'withdrawing an answer removes it');
 
-  p.send({ type: 'goto', index: 9999 });
-  const s9 = await p.wait((m) => m.type === 'state' && m.slide === slideCount - 1);
-  ok(s9.slide === slideCount - 1, 'slide index clamps to the last slide');
+  // ---------- multiple choice ----------
+  p.send({ type: 'question', action: 'create', question: { type: 'mcq', prompt: 'Which phase?', options: ['Fetch', 'Decode'] } });
+  p.send({ type: 'question', action: 'open' });
+  const q1 = await p.wait((m) => m.type === 'state' && m.question && m.question.type === 'mcq' && m.question.open);
+  ok(q1.question.options.length === 2, 'an MCQ carries its options');
+  ok(q1.question.results.answered === 0, 'and starts with no answers');
 
-  ok(!('counts' in a.last('state')), 'student state does not leak counts');
+  a.send({ type: 'answer', questionId: q1.question.id, value: 0 });
+  b.send({ type: 'answer', questionId: q1.question.id, value: 1 });
+  const r3 = await p.wait((m) => m.type === 'state' && m.question.results.answered === 2);
+  ok(r3.question.results.counts[0] === 1 && r3.question.results.counts[1] === 1, 'MCQ counts land on the right options');
 
+  a.send({ type: 'answer', questionId: q1.question.id, value: 9 });
+  await sleep(200);
+  ok(p.last('state').question.results.answered === 2, 'an out-of-range option is rejected');
+
+  a.send({ type: 'answer', questionId: 'stale-id', value: 0 });
+  await sleep(200);
+  ok(p.last('state').question.results.answered === 2, 'an answer for a stale question id is ignored');
+
+  // ---------- number ----------
+  p.send({ type: 'question', action: 'create', question: { type: 'number', prompt: 'How many?' } });
+  p.send({ type: 'question', action: 'open' });
+  const q2 = await p.wait((m) => m.type === 'state' && m.question && m.question.type === 'number' && m.question.open);
+  a.send({ type: 'answer', questionId: q2.question.id, value: 4 });
+  b.send({ type: 'answer', questionId: q2.question.id, value: 6 });
+  const r4 = await p.wait((m) => m.type === 'state' && m.question.results.count === 2);
+  ok(r4.question.results.mean === 5 && r4.question.results.median === 5, `numbers summarise (mean ${r4.question.results.mean}, median ${r4.question.results.median})`);
+
+  // ---------- free text ----------
+  p.send({ type: 'question', action: 'create', question: { type: 'freetext', prompt: 'In your words?' } });
+  p.send({ type: 'question', action: 'open' });
+  const q3 = await p.wait((m) => m.type === 'state' && m.question && m.question.type === 'freetext' && m.question.open);
+  a.send({ type: 'answer', questionId: q3.question.id, value: '  the delay slot  ' });
+  const r5 = await p.wait((m) => m.type === 'state' && m.question.results.answered === 1);
+  ok(r5.question.results.items[0] === 'the delay slot', 'free text is trimmed and listed');
+
+  // ---------- opening and closing ----------
+  p.send({ type: 'question', action: 'close' });
+  const closed = await p.wait((m) => m.type === 'state' && m.question && m.question.open === false);
+  ok(closed.question.open === false, 'a question can be closed');
+  const notSeen = await a.wait((m) => m.type === 'state' && !m.question);
+  ok(!notSeen.question, 'a closed question disappears for students');
+
+  a.send({ type: 'answer', questionId: QID, value: 'ok' });
+  await sleep(200);
+  const afterClose = p.last('state').question.results.answered;
+  a.send({ type: 'answer', questionId: closed.question.id, value: 'ok' });
+  await sleep(250);
+  ok(p.last('state').question.results.answered === afterClose, 'answers are refused while closed');
+
+  // ---------- reset ----------
   p.send({ type: 'reset' });
-  const s10 = await p.wait((m) => m.type === 'state' && m.slide === 0 && m.counts.every((x) => x.confused === 0 && x.ok === 0));
-  ok(s10.comments.length === 0, 'reset clears comments');
-  ok(s10.counts.every((x) => x.confused === 0 && x.ok === 0), 'reset clears all responses');
+  const reset = await p.wait((m) => m.type === 'state' && m.question === null);
+  ok(reset.question === null && reset.slide === 0, 'reset clears the question and returns to slide 1');
 
-  // A presenter heartbeat keeps a free host awake and must disturb nothing.
-  p.send({ type: 'heartbeat' });
-  a.send({ type: 'respond', value: 'ok' });
-  const hb = await p.wait((m) => m.type === 'state' && m.current.ok === 1);
-  ok(hb.current.ok === 1, 'a presenter heartbeat is harmless and updates keep flowing');
-  a.send({ type: 'respond', value: null });
+  // ---------- decks ----------
+  const decks = (await json('/api/decks')).body;
+  ok(decks.decks.length === 1 && decks.decks[0].id === 'builtin', 'the library starts with just the built-in deck');
+  ok(decks.decks[0].slides === 4, 'and reports its slide count');
+  ok((await json('/api/decks/builtin', { method: 'DELETE' })).status === 400, 'the built-in deck cannot be deleted');
+  ok((await json('/api/decks/NOPE', { method: 'DELETE' })).status === 404, 'deleting an unknown deck is a 404');
 
-  // Feedback on/off, for intro slides.
-  ok(s0.enabled === true, 'feedback starts switched on');
+  p.send({ type: 'set-deck', deckId: 'NOPE' });
+  await sleep(200);
+  ok(p.last('state').session.deckId === 'builtin', 'an unknown deck cannot be selected');
 
-  p.send({ type: 'set-enabled', enabled: false });
-  const off = await a.wait((m) => m.type === 'state' && m.enabled === false);
-  ok(off.enabled === false, 'students are told when the question is switched off');
-  a.send({ type: 'respond', value: 'confused' });
-  await sleep(300);
-  ok(p.last('state').current.confused === 0, 'taps are ignored while feedback is off');
+  // ---------- slides are served per deck ----------
+  const img = await api('/slides/builtin/001.png');
+  ok(img.status === 200, 'built-in slides are served under /slides/<deck>/<file>');
+  ok((await api('/slides/builtin/nope.png')).status === 404, 'an unknown slide file is a 404');
+  ok((await api('/slides/NOPE/001.png')).status === 404, 'an unknown deck is a 404');
 
-  p.send({ type: 'set-enabled', enabled: true });
-  await p.wait((m) => m.type === 'state' && m.enabled === true);
-  a.send({ type: 'respond', value: 'confused' });
-  const back = await p.wait((m) => m.type === 'state' && m.current.confused === 1);
-  ok(back.current.confused === 1, 'taps count again once feedback is switched back on');
-
-  p.close();
-  a.close();
-  b.close();
-  c.close();
+  for (const c of [p, a, b]) { try { c.ws.close(); } catch { /* ignore */ } }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);
   failures++;
 } finally {
   server.kill();
   await sleep(200);
-  fs.rmSync(DATA_DIR, { recursive: true, force: true });
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED'}`);
