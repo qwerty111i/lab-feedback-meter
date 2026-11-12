@@ -147,8 +147,9 @@ try {
   ok(after.length === 2, `it joins the library (${after.length} decks)`);
   ok(after.some((d) => d.id === upBody.id && d.slides === 5), 'with its name and slide count');
   ok(after.every((d) => d.id !== upBody.id || d.name === 'FivePage'), 'named from the upload');
-  ok((await status(`/slides/${upBody.id}/001.png`)) === 200, 'its slides are served');
-  ok((await status(`/slides/${upBody.id}/006.png`)) === 404, 'but only the pages that exist');
+  // No session is showing this deck yet, so students cannot fetch its slides.
+  ok((await status(`/slides/${upBody.id}/001.png`)) === 404, 'slides are unreachable until the class is shown them');
+  ok((await status(`/slides/${upBody.id}/006.png`)) === 404, 'and pages that do not exist never are');
 
   // ---------- a session can show it ----------
   const made = await (await fetch(`${BASE}/api/sessions`, authed({
@@ -166,6 +167,15 @@ try {
   const showing = await p.wait((m) => m.type === 'state' && m.slideCount === 5);
   ok(showing.session.deckId === upBody.id, 'a session can choose it');
   ok(showing.files.length === 5, 'and gets its slides');
+
+  // Students may look back, not ahead.
+  ok((await status(`/slides/${upBody.id}/001.png`)) === 200, 'the current slide is now reachable');
+  ok((await status(`/slides/${upBody.id}/002.png`)) === 404, 'but not the one after it');
+  p.send({ type: 'goto', index: 1 });
+  await p.wait((m) => m.type === 'state' && m.slide === 1);
+  ok((await status(`/slides/${upBody.id}/002.png`)) === 200, 'once passed, it is reachable');
+  ok((await status(`/slides/${upBody.id}/001.png`)) === 200, 'and earlier ones stay reachable');
+  ok((await status(`/slides/${upBody.id}/003.png`)) === 404, 'still not the one ahead');
 
   // ---------- deleting ----------
   const delBuiltin = await fetch(`${BASE}/api/decks/builtin`, { method: 'DELETE', headers: { cookie } });

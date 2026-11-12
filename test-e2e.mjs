@@ -277,6 +277,27 @@ try {
   ok((await api('/slides/builtin/nope.png')).status === 404, 'an unknown slide file is a 404');
   ok((await api('/slides/NOPE/001.png')).status === 404, 'an unknown deck is a 404');
 
+  // ---------- students see only what they have been shown ----------
+  const seenSlides = a.last('state'); // the most recent state, not a fresh one
+  if (seenSlides) {
+    ok(seenSlides.deckId === 'builtin', 'a student is told which deck this is');
+    ok(
+      seenSlides.files.length === seenSlides.slide + 1,
+      `a student receives ${seenSlides.files.length} slide(s) while on slide ${seenSlides.slide + 1}`,
+    );
+  } else {
+    ok(false, 'a student never received its slide list');
+  }
+
+  // Without the presenter cookie, slides ahead of the class stay out of reach.
+  p.send({ type: 'goto', index: 2 });
+  await a.wait((m) => m.type === 'state' && m.slide === 2);
+  const anonSlide = await fetch(`${BASE}/slides/builtin/003.png`);
+  const aheadSlide = await fetch(`${BASE}/slides/builtin/004.png`);
+  ok(anonSlide.status === 200, 'a passed slide is fetchable without the cookie');
+  ok(aheadSlide.status === 404, 'a slide the class has not reached is not');
+  ok((await fetch(`${BASE}/slides/builtin/099.png`)).status === 404, 'nor one that does not exist');
+
   for (const c of [p, a, b]) { try { c.ws.close(); } catch { /* ignore */ } }
 } catch (err) {
   console.log(`FAIL — ${err.message}`);

@@ -443,10 +443,16 @@ function presenterSnapshot(s, req) {
 
 function studentSnapshot(s) {
   const q = s.question;
+  const files = sessionFiles(s);
+  // Students may look back over what they have been shown, not ahead: only the
+  // slides reached so far are sent, and the slide route enforces the same rule.
+  const reached = files.length ? Math.max(1, Math.min(files.length, s.slide + 1)) : 0;
   return {
     type: 'state',
     slide: s.slide,
-    slideCount: sessionFiles(s).length,
+    slideCount: files.length,
+    deckId: reached ? s.deckId : null,
+    files: files.slice(0, reached),
     // Students only see a question once it is open, so an unopened MCQ is not
     // readable in advance.
     question: q && q.open ? { id: q.id, type: q.type, prompt: q.prompt, options: q.options } : null,
@@ -718,6 +724,19 @@ app.get('/slides/:deckId/:file', (req, res) => {
   if (!deck) return res.status(404).end();
   const name = path.basename(req.params.file);
   if (!deck.files.includes(name)) return res.status(404).end();
+
+  // Anyone can re-read slides the class has already been shown, but not run
+  // ahead of it: without the presenter cookie, only slides up to the furthest
+  // point any session has reached are served.
+  if (!presenterAllowed(req)) {
+    const index = deck.files.indexOf(name) + 1;
+    let reached = 0;
+    for (const s of sessions.values()) {
+      if (s.deckId === deck.id) reached = Math.max(reached, s.slide + 1);
+    }
+    if (index > reached) return res.status(404).end();
+  }
+
   const full = path.join(deck.dir, name);
   if (!fs.existsSync(full)) return res.status(404).end();
   res.sendFile(full);

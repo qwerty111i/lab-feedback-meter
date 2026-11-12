@@ -84,11 +84,14 @@ try {
 if (SESSION) {
   const snapshot = await (await fetch(url('/api/state', { s: SESSION }))).json();
   console.log(`  joinUrl  ${snapshot.joinUrl}`);
-  console.log(`  slides   ${snapshot.slideCount}`);
-  console.log(`  enabled  ${snapshot.enabled}`);
+  console.log(`  decks    ${(snapshot.decks || []).map((d) => `${d.name} (${d.slides} slides)`).join(', ') || 'none'}`);
   ok(snapshot.session && snapshot.session.code === SESSION, 'the snapshot names its session');
   ok(/\/s\/[A-Z0-9]{6}$/.test(snapshot.joinUrl || ''), 'the QR / join URL is the session link');
-  ok(snapshot.slideCount > 0, `the deployed deck has slides (${snapshot.slideCount})`);
+  ok(snapshot.session.deckId === null && snapshot.slideCount === 0, 'a new session starts with no deck chosen');
+  ok(
+    (snapshot.decks || []).some((d) => d.slides > 0),
+    'the deck library survived the deploy',
+  );
   ok((await status(`/api/state?key=${KEY}&s=${SESSION}`)) === 200, '/api/state with the raw key is served');
   ok(
     (await status(`/api/state?key=${encodeURIComponent(KEY)}&s=${SESSION}`)) === 200,
@@ -156,7 +159,7 @@ for (const [label, k] of [['raw', KEY], ['percent-encoded', encodeURIComponent(K
   const c = sock(`?key=${k}`);
   await c.open();
   c.send({ type: 'join', role: 'presenter', session: SESSION });
-  const got = await waitFor(c.msgs, (m) => m.type === 'state' && 'counts' in m);
+  const got = await waitFor(c.msgs, (m) => m.type === 'state' && 'decks' in m);
   ok(!!got, `presenter socket with the ${label} key works`);
   try { c.ws.close(); } catch { /* ignore */ }
 }

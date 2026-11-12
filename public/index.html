@@ -13,6 +13,8 @@
 </head>
 <body class="student">
   <main class="panel">
+    <div class="viewbar"><button class="slidesbtn" id="openslides" hidden>Slides</button></div>
+
     <p class="qprompt" id="qprompt" hidden></p>
 
     <div class="choices" id="choices" hidden>
@@ -53,6 +55,14 @@
     <footer class="foot">All responses are anonymous</footer>
   </main>
 
+  <div class="viewer" id="viewer" hidden>
+    <div class="viewerhead">
+      <span class="viewertitle">Slides <span id="viewernow"></span></span>
+      <button class="ghostbtn" id="closeslides">Close</button>
+    </div>
+    <div class="viewerbody" id="viewerbody"></div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     const TOKEN_KEY = 'lfm_token';
@@ -84,6 +94,9 @@
     let qid = null;      // the question currently on screen
     let choice = null;   // 'ok' | 'no' | option index
     let sent = null;     // what we last sent, for the confirmation line
+    let deckId = null;   // for the look-back viewer
+    let slideFiles = [];
+    let currentSlide = 0;
 
     function connect() {
       if (stopped) return;
@@ -102,7 +115,7 @@
           return;
         }
         if (m.type !== 'state') return;
-        render(m.question || null);
+        render(m);
       };
       ws.onclose = () => { setConn(false); if (!stopped) setTimeout(connect, 1500); };
       ws.onerror = () => { try { ws.close(); } catch (e) {} };
@@ -112,7 +125,7 @@
     function setConn(on) { $('connlost').hidden = on; }
 
     function giveUp(title, text) {
-      for (const id of ['qprompt', 'choices', 'opts', 'free', 'num', 'idle', 'connlost']) $(id).hidden = true;
+      for (const id of ['qprompt', 'choices', 'opts', 'free', 'num', 'idle', 'connlost', 'openslides']) $(id).hidden = true;
       $('problemtitle').textContent = title;
       $('problemtext').textContent = text;
       $('problem').hidden = false;
@@ -120,7 +133,16 @@
 
     function show(el, on) { el.hidden = !on; }
 
-    function render(q) {
+    function render(m) {
+      const q = m.question || null;
+
+      // Slides reached so far, for the look-back viewer.
+      currentSlide = m.slide || 0;
+      deckId = m.deckId || null;
+      slideFiles = m.files || [];
+      $('openslides').hidden = slideFiles.length === 0;
+      if (!$('viewer').hidden) renderViewer(false);
+
       // A new question resets whatever the last one had.
       if (!q || q.id !== qid) {
         qid = q ? q.id : null;
@@ -223,6 +245,46 @@
       $('sendnum').textContent = 'Sent — tap to update';
       setTimeout(() => { $('sendnum').textContent = 'Send answer'; }, 1600);
     });
+
+    // ---- slide look-back ----
+    function renderViewer(forceBottom) {
+      const body = $('viewerbody');
+      const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+      const key = `${deckId}|${slideFiles.length}|${slideFiles[slideFiles.length - 1] || ''}`;
+
+      if (body.dataset.key !== key) {
+        body.dataset.key = key;
+        body.innerHTML = '';
+        slideFiles.forEach((file, i) => {
+          const wrap = document.createElement('div');
+          wrap.className = 'slidewrap';
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.alt = `Slide ${i + 1}`;
+          img.src = `/slides/${encodeURIComponent(deckId)}/${encodeURIComponent(file)}`;
+          const num = document.createElement('span');
+          num.className = 'slidenum';
+          num.textContent = String(i + 1);
+          wrap.append(img, num);
+          body.append(wrap);
+        });
+      }
+
+      for (const el of body.children) el.classList.remove('current');
+      const now = body.children[currentSlide];
+      if (now) now.classList.add('current');
+      $('viewernow').textContent = slideFiles.length ? `· now on ${currentSlide + 1}` : '';
+
+      // Follow along, but never yank a student away from a slide they are reading.
+      if (forceBottom || nearBottom) body.scrollTop = body.scrollHeight;
+    }
+
+    $('openslides').onclick = () => {
+      $('viewer').hidden = false;
+      renderViewer(true);
+    };
+    $('closeslides').onclick = () => { $('viewer').hidden = true; };
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('viewer').hidden = true; });
 
     setInterval(() => send({ type: 'heartbeat' }), 30000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) send({ type: 'heartbeat' }); });
