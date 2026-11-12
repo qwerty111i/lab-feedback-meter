@@ -93,6 +93,24 @@ function client(name) {
     open: () => new Promise((res) => ws.on('open', res)),
     send: (o) => ws.send(JSON.stringify(o)),
     last: (t) => [...msgs].reverse().find((m) => m.type === t),
+    // Like wait(), but a message that ALREADY arrived also counts. Only use
+    // where the condition can become true once and stay true (a question
+    // appearing), so a stale match cannot mislead. `from` pins it to messages
+    // after a marker when the condition is true both before and after.
+    until: (pred, { ms = 5000, from = 0 } = {}) =>
+      new Promise((resolve, reject) => {
+        const hit = msgs.slice(from).find(pred);
+        if (hit) return resolve(hit);
+        const w = { pred, resolve };
+        waiters.push(w);
+        setTimeout(() => {
+          const i = waiters.indexOf(w);
+          if (i >= 0) {
+            waiters.splice(i, 1);
+            reject(new Error(`timeout waiting on ${name}`));
+          }
+        }, ms);
+      }),
     // Only messages arriving AFTER this call can satisfy the predicate, so a
     // stale earlier state can never produce a false pass.
     wait: (pred, ms = 5000) =>
@@ -186,9 +204,11 @@ try {
   ok(q0.question.type === 'comprehension', 'a comprehension question opens');
   const QID = q0.question.id;
 
-  const seen = await a.wait((m) => m.type === 'state' && m.question);
-  ok(seen.question.type === 'comprehension' && seen.question.prompt === 'How was that?', 'students see the open question');
-  ok(!('results' in seen.question), 'and never see the results');
+  // The student's copy of a broadcast can land before or after the presenter's,
+  // so accept one that has already arrived — this condition only becomes true.
+  const seen = await a.until((m) => m.type === 'state' && m.question);
+  ok(seen.question && seen.question.type === 'comprehension' && seen.question.prompt === 'How was that?', 'students see the open question');
+  ok(!('results' in (seen.question || {})), 'and never see the results');
 
   a.send({ type: 'answer', questionId: QID, value: 'ok' });
   b.send({ type: 'answer', questionId: QID, value: 'no' });
@@ -224,6 +244,39 @@ try {
   await sleep(200);
   ok(p.last('state').question.results.answered === 2, 'an answer for a stale question id is ignored');
 
+  // ---------- multiple answers ----------
+  p.send({ type: 'question', action: 'create', question: { type: 'multi', prompt: 'Which of these?', options: ['A', 'B', 'C'] } });
+  p.send({ type: 'question', action: 'open' });
+  const q5 = await p.wait((m) => m.type === 'state' && m.question && m.question.type === 'multi' && m.question.open);
+  ok(q5.question.options.length === 3, 'a multi-select question carries its options');
+
+  a.send({ type: 'answer', questionId: q5.question.id, value: [0, 2] });
+  b.send({ type: 'answer', questionId: q5.question.id, value: [1] });
+  const r6 = await p.wait((m) => m.type === 'state' && m.question.results.answered === 2);
+  ok(
+    JSON.stringify(r6.question.results.counts) === JSON.stringify([1, 1, 1]),
+    `each option counts its own picks (${JSON.stringify(r6.question.results.counts)})`,
+  );
+
+  a.send({ type: 'answer', questionId: q5.question.id, value: [0] });
+  const r7 = await p.wait((m) => m.type === 'state' && m.question.results.counts[2] === 0);
+  ok(r7.question.results.answered === 2, 'unticking one option keeps the rest');
+
+  a.send({ type: 'answer', questionId: q5.question.id, value: [0, 9] });
+  await sleep(200);
+  ok(
+    JSON.stringify(p.last('state').question.results.counts) === JSON.stringify([1, 1, 0]),
+    'a payload with an out-of-range pick is rejected whole',
+  );
+
+  a.send({ type: 'answer', questionId: q5.question.id, value: [] });
+  const r8 = await p.wait((m) => m.type === 'state' && m.question.results.answered === 1);
+  ok(r8.question.results.answered === 1, 'clearing every pick removes the answer');
+
+  const seenMulti = a.last('state');
+  ok(seenMulti.question && seenMulti.question.type === 'multi', 'a student is told it is multi-select');
+  ok(!('results' in (seenMulti.question || {})), 'and still never sees the counts');
+
   // ---------- number ----------
   p.send({ type: 'question', action: 'create', question: { type: 'number', prompt: 'How many?' } });
   p.send({ type: 'question', action: 'open' });
@@ -242,10 +295,11 @@ try {
   ok(r5.question.results.items[0] === 'the delay slot', 'free text is trimmed and listed');
 
   // ---------- opening and closing ----------
+  const beforeClose = a.msgs.length;
   p.send({ type: 'question', action: 'close' });
   const closed = await p.wait((m) => m.type === 'state' && m.question && m.question.open === false);
   ok(closed.question.open === false, 'a question can be closed');
-  const notSeen = await a.wait((m) => m.type === 'state' && !m.question);
+  const notSeen = await a.until((m) => m.type === 'state' && !m.question, { from: beforeClose });
   ok(!notSeen.question, 'a closed question disappears for students');
 
   a.send({ type: 'answer', questionId: QID, value: 'ok' });

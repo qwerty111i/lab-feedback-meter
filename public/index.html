@@ -97,6 +97,8 @@
     let deckId = null;   // for the look-back viewer
     let slideFiles = [];
     let currentSlide = 0;
+    const picks = new Set(); // multi-select answers
+    let multiMode = false;
 
     function connect() {
       if (stopped) return;
@@ -148,6 +150,7 @@
         qid = q ? q.id : null;
         choice = null;
         sent = null;
+        picks.clear();
         $('text').value = '';
         $('number').value = '';
       }
@@ -170,9 +173,22 @@
     function buildOptions(q) {
       const box = $('opts');
       const options = q.options || [];
-      if (box.dataset.qid === q.id && box.children.length === options.length) return; // already built
+      multiMode = q.type === 'multi';
+      const alreadyBuilt =
+        box.dataset.qid === q.id &&
+        box.dataset.multi === String(multiMode) &&
+        box.querySelectorAll('.opt').length === options.length;
+      if (alreadyBuilt) return;
+
       box.dataset.qid = q.id;
+      box.dataset.multi = String(multiMode);
       box.innerHTML = '';
+      if (multiMode) {
+        const hint = document.createElement('p');
+        hint.className = 'dim multihint';
+        hint.textContent = 'Pick as many as apply.';
+        box.append(hint);
+      }
       options.forEach((text, i) => {
         const b = document.createElement('button');
         b.className = 'opt';
@@ -183,10 +199,18 @@
         label.textContent = text;
         b.append(label);
         b.addEventListener('click', () => {
-          choice = i;
-          sent = i;
-          paint();
-          send({ type: 'answer', questionId: qid, value: i });
+          if (multiMode) {
+            // Send the whole set each time, so the answer is never ambiguous.
+            if (picks.has(i)) picks.delete(i);
+            else picks.add(i);
+            paint();
+            send({ type: 'answer', questionId: qid, value: [...picks].sort((x, y) => x - y) });
+          } else {
+            choice = i;
+            sent = i;
+            paint();
+            send({ type: 'answer', questionId: qid, value: i });
+          }
         });
         box.append(b);
       });
@@ -201,9 +225,9 @@
     function paint() {
       $('ok').setAttribute('aria-pressed', String(choice === 'ok'));
       $('no').setAttribute('aria-pressed', String(choice === 'no'));
-      for (const b of $('opts').children) {
-        if (b.dataset.i === undefined) continue;
-        b.setAttribute('aria-pressed', String(Number(b.dataset.i) === choice));
+      for (const b of $('opts').querySelectorAll('.opt')) {
+        const i = Number(b.dataset.i);
+        b.setAttribute('aria-pressed', String(multiMode ? picks.has(i) : i === choice));
       }
     }
 

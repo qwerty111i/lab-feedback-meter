@@ -59,7 +59,7 @@ const MAX_OPTIONS = 8;
 const MAX_TEXT = 500;
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
-const QUESTION_TYPES = new Set(['comprehension', 'mcq', 'freetext', 'number']);
+const QUESTION_TYPES = new Set(['comprehension', 'mcq', 'multi', 'freetext', 'number']);
 
 // No 0/O/1/I/L, so a code is never misread aloud.
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -289,6 +289,7 @@ function deserializeQuestion(v) {
   const answers = new Map();
   for (const [tok, val] of Object.entries(v.answers || {})) {
     if (typeof val === 'string' || typeof val === 'number') answers.set(tok, val);
+    else if (Array.isArray(val)) answers.set(tok, val.map(Number).filter(Number.isInteger));
   }
   return {
     id: typeof v.id === 'string' ? v.id : crypto.randomUUID(),
@@ -393,6 +394,15 @@ function resultsFor(q) {
     for (const v of q.answers.values()) {
       const i = Number(v);
       if (Number.isInteger(i) && i >= 0 && i < counts.length) counts[i]++;
+    }
+    return { counts, answered };
+  }
+  if (q.type === 'multi') {
+    // One student can tick several options, so these counts do not sum to the
+    // number of students. Bars should be scaled against `answered`, not the sum.
+    const counts = q.options.map(() => 0);
+    for (const v of q.answers.values()) {
+      for (const i of Array.isArray(v) ? v : []) if (counts[i] !== undefined) counts[i]++;
     }
     return { counts, answered };
   }
@@ -828,12 +838,18 @@ function applyQuestion(s, msg) {
     if (typeof spec.prompt === 'string') s.question.prompt = promptOf(spec.prompt);
     if (Array.isArray(spec.options)) {
       const next = optionsOf(spec.options);
-      // Dropping options would invalidate answers pointing at them.
+      // Dropping options invalidates answers that point at them.
       if (next.length !== s.question.options.length) {
         s.question.options = next;
         for (const [tok, val] of s.question.answers) {
-          const i = Number(val);
-          if (!Number.isInteger(i) || i >= next.length) s.question.answers.delete(tok);
+          if (Array.isArray(val)) {
+            const kept = val.filter((i) => Number.isInteger(i) && i < next.length);
+            if (kept.length) s.question.answers.set(tok, kept);
+            else s.question.answers.delete(tok);
+          } else {
+            const i = Number(val);
+            if (!Number.isInteger(i) || i >= next.length) s.question.answers.delete(tok);
+          }
         }
       }
     }
@@ -860,6 +876,16 @@ function applyAnswer(s, token, msg) {
     if (value !== 'ok' && value !== 'no' && value !== null) return false;
     if (value === null) q.answers.delete(token);
     else q.answers.set(token, value);
+    return true;
+  }
+  if (q.type === 'multi') {
+    // The whole payload is rejected if any pick is out of range, so a bad
+    // message can never silently half-apply.
+    if (!Array.isArray(value)) return false;
+    const picks = [...new Set(value.map(Number))].sort((a, b) => a - b);
+    if (picks.some((i) => !Number.isInteger(i) || i < 0 || i >= q.options.length)) return false;
+    if (!picks.length) q.answers.delete(token);
+    else q.answers.set(token, picks);
     return true;
   }
   if (q.type === 'mcq') {

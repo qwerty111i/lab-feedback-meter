@@ -52,6 +52,7 @@
         <select class="pick" id="qtype" title="Question type">
           <option value="comprehension">Comprehension</option>
           <option value="mcq">Multiple choice</option>
+          <option value="multi">Multiple answers</option>
           <option value="freetext">Free response</option>
           <option value="number">Number</option>
         </select>
@@ -198,7 +199,7 @@
       if (document.activeElement !== promptEl) promptEl.value = q ? q.prompt : '';
       if (document.activeElement !== optEl) optEl.value = q ? q.options.join('\n') : '';
 
-      const showOptions = !!q && q.type === 'mcq';
+      const showOptions = !!q && (q.type === 'mcq' || q.type === 'multi');
       optEl.hidden = !showOptions;
       $('qoptlabel').hidden = !showOptions;
 
@@ -229,13 +230,16 @@
         return;
       }
 
-      if (q.type === 'mcq') {
+      if (q.type === 'mcq' || q.type === 'multi') {
         const counts = r.counts || [];
-        const total = counts.reduce((a, b) => a + b, 0) || 1;
+        // Scale against the students who answered, not the sum of the picks:
+        // with multi-select the picks can outnumber the students.
+        const denom = r.answered || 1;
         el.innerHTML = q.options.length
-          ? q.options.map((o, i) =>
+          ? (q.type === 'multi' ? '<p class="dim">Students can pick more than one.</p>' : '') +
+            q.options.map((o, i) =>
               `<div class="rrow"><span class="rlabel">${esc(o)}</span><b>${counts[i] || 0}</b></div>` +
-              `<div class="meter thin"><i class="accent" style="width:${((counts[i] || 0) / total) * 100}%"></i></div>`).join('')
+              `<div class="meter thin"><i class="accent" style="width:${Math.min(100, ((counts[i] || 0) / denom) * 100)}%"></i></div>`).join('')
           : '<p class="dim">Add one option per line in the Question box.</p>';
         return;
       }
