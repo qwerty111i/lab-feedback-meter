@@ -314,6 +314,194 @@ try {
   const reset = await p.wait((m) => m.type === 'state' && m.question === null);
   ok(reset.question === null && reset.slide === 0, 'reset clears the question and returns to slide 1');
 
+  // ---------- question presets (several named per deck) ----------
+  const anonPresets = await fetch(`${BASE}/api/presets`);
+  ok(anonPresets.status === 401, 'the presets API needs the cookie');
+
+  const madeOne = await json('/api/presets/builtin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Week 1' }),
+  });
+  const ONE = madeOne.body && madeOne.body.preset;
+  ok(madeOne.status === 200 && !!ONE, 'a named preset can be created for a deck');
+
+  const duplicateName = await json('/api/presets/builtin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'week 1' }),
+  });
+  ok(duplicateName.status === 400, 'preset names are unique inside a deck');
+
+  const madeTwo = await json('/api/presets/builtin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Week 2' }),
+  });
+  const TWO = madeTwo.body && madeTwo.body.preset;
+  ok(madeTwo.status === 200 && !!TWO && TWO.id !== ONE.id, 'a second preset can live on the same deck');
+  const listedPresets = (await json('/api/presets')).body.presets;
+  ok(
+    listedPresets.length === 2 && listedPresets.every((p) => p.deckId === 'builtin'),
+    'both presets are listed for that deck',
+  );
+
+  // Planning is a mode of the same dashboard, not a separate page.
+  p.send({ type: 'edit-plan', on: true });
+  await p.wait((m) => m.type === 'state' && m.editing === true);
+  p.send({ type: 'select-preset', presetId: ONE.id });
+  const chosen = await p.wait((m) => m.type === 'state' && m.presetId === ONE.id);
+  ok(chosen.question === null, 'selecting a preset starts on an empty slide');
+
+  // Autosave: the dashboard PUTs one slide's question into that preset.
+  const savedOne = await json(`/api/presets/builtin/${ONE.id}/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'mcq', prompt: 'Week 1 phase?', options: ['Fetch', 'Decode'] } }),
+  });
+  ok(savedOne.status === 200 && savedOne.body.questions === 1, 'a slide question saves into that preset');
+  const loadedOne = await p.until((m) => m.type === 'state' && m.question && m.question.prompt === 'Week 1 phase?');
+  ok(loadedOne.question.open === false && loadedOne.question.type === 'mcq', 'the editor shows it without asking students');
+  ok(
+    loadedOne.presets.some((x) => x.id === ONE.id && x.questions === 1),
+    'the preset is listed with its question count',
+  );
+
+  p.send({ type: 'question', action: 'open' });
+  await sleep(150);
+  ok(p.last('state').question.open === false, 'a preset question cannot be opened by hand while planning');
+
+  p.send({ type: 'goto', index: 2 });
+  const unplanned = await p.wait((m) => m.type === 'state' && m.slide === 2);
+  ok(unplanned.question === null, 'moving to a slide with no question opens an empty one');
+
+  const savedTwo = await json(`/api/presets/builtin/${ONE.id}/2`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Week 1 second?' } }),
+  });
+  ok(savedTwo.status === 200 && savedTwo.body.questions === 2, 'a second slide gets its own question');
+  await p.until((m) => m.type === 'state' && m.question && m.question.prompt === 'Week 1 second?');
+
+  p.send({ type: 'goto', index: 0 });
+  const back = await p.wait((m) => m.type === 'state' && m.slide === 0 && m.question);
+  ok(
+    back.question.prompt === 'Week 1 phase?' && back.question.open === false,
+    'coming back to a slide reloads its saved question paused',
+  );
+
+  // The second preset keeps its own questions: switching does not share them.
+  p.send({ type: 'select-preset', presetId: TWO.id });
+  const switched = await p.wait((m) => m.type === 'state' && m.presetId === TWO.id);
+  ok(switched.question === null, 'switching presets shows the other preset’s slide, not its neighbour’s');
+  const savedOther = await json(`/api/presets/builtin/${TWO.id}/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Week 2 question?' } }),
+  });
+  ok(savedOther.status === 200 && savedOther.body.questions === 1, 'the second preset stores its own question');
+  await p.until((m) => m.type === 'state' && m.question && m.question.prompt === 'Week 2 question?');
+
+  p.send({ type: 'select-preset', presetId: ONE.id });
+  const backToOne = await p.wait(
+    (m) => m.type === 'state' && m.presetId === ONE.id && m.question && m.question.prompt === 'Week 1 phase?',
+  );
+  ok(backToOne.question.prompt === 'Week 1 phase?', 'switching back restores the first preset’s question');
+
+  p.send({ type: 'edit-plan', on: false });
+  const finished = await p.wait((m) => m.type === 'state' && m.editing === false);
+  ok(finished.question && finished.question.open === false, 'finishing the plan does not ask students by itself');
+
+  // ---------- presenting a preset ----------
+  p.send({ type: 'goto', index: 1 });
+  await p.wait((m) => m.type === 'state' && m.slide === 1);
+  p.send({ type: 'goto', index: 0 });
+  const auto = await p.wait((m) => m.type === 'state' && m.slide === 0 && m.question && m.question.open === true);
+  ok(auto.question.prompt === 'Week 1 phase?', 'arriving at a planned slide asks its question by itself');
+  const studentAuto = await a.until((m) => m.question && m.question.prompt === 'Week 1 phase?');
+  ok(!!studentAuto.question, 'students see it without anyone pressing anything');
+
+  const beforeMove = a.msgs.length;
+  p.send({ type: 'goto', index: 1 });
+  const movedOn = await p.wait((m) => m.type === 'state' && m.slide === 1);
+  ok(movedOn.question === null, 'moving to a slide with no question stops and clears it');
+  const goneForStudents = await a.until((m) => m.type === 'state' && !m.question, { from: beforeMove });
+  ok(!goneForStudents.question, 'and the question disappears for students');
+
+  p.send({ type: 'goto', index: 2 });
+  const autoTwo = await p.wait((m) => m.type === 'state' && m.slide === 2 && m.question && m.question.open === true);
+  ok(autoTwo.question.prompt === 'Week 1 second?', 'the next planned slide asks its own question');
+
+  // ---------- managing presets ----------
+  const renamed = await json(`/api/presets/builtin/${TWO.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Week 2 recap' }),
+  });
+  ok(renamed.status === 200, 'a preset can be renamed');
+  const afterRename = (await json('/api/presets')).body.presets;
+  ok(afterRename.some((p) => p.id === TWO.id && p.name === 'Week 2 recap'), 'the new name is listed');
+
+  const badSlide = await json(`/api/presets/builtin/${ONE.id}/99`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Nowhere?' } }),
+  });
+  ok(badSlide.status === 400, 'a question for a slide that does not exist is refused');
+  const badDeck = await json(`/api/presets/NOPE/${ONE.id}/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Nowhere?' } }),
+  });
+  ok(badDeck.status === 400, 'a question for an unknown deck is refused');
+  const badPreset = await json('/api/presets/builtin/NOPE00/0', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Nowhere?' } }),
+  });
+  ok(badPreset.status === 404, 'a question for an unknown preset is refused');
+  const badType = await json(`/api/presets/builtin/${ONE.id}/1`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'nonsense', prompt: 'Nope' } }),
+  });
+  ok(badType.status === 400, 'an unknown question type is refused');
+  const anonPut = await fetch(`${BASE}/api/presets/builtin/${ONE.id}/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: null }),
+  });
+  ok(anonPut.status === 401, 'saving a question needs the cookie');
+
+  const clearedOne = await json(`/api/presets/builtin/${ONE.id}/0`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: null }),
+  });
+  ok(clearedOne.status === 200 && clearedOne.body.questions === 1, 'one slide can be cleared from a preset');
+
+  // Deleting the preset a session runs makes it fall back to the deck's newest.
+  ok(
+    (await json(`/api/presets/builtin/${ONE.id}`, { method: 'DELETE' })).status === 200,
+    'a preset can be deleted on its own',
+  );
+  const fellBack = await p.wait((m) => m.type === 'state' && m.presetId === TWO.id);
+  ok(fellBack.presetId === TWO.id, 'the session falls back to the deck’s other preset');
+  ok(
+    (await json(`/api/presets/builtin/${ONE.id}`, { method: 'DELETE' })).status === 404,
+    'deleting it twice is a 404',
+  );
+  ok(
+    (await json(`/api/presets/builtin/${TWO.id}`, { method: 'DELETE' })).status === 200,
+    'the last preset can be deleted',
+  );
+  const emptyPlans = (await json('/api/presets')).body.presets;
+  ok(emptyPlans.length === 0, 'and the preset library is empty again');
+
+  // Back to the start, so the slide-visibility checks below begin from slide 1.
+  p.send({ type: 'reset' });
+  await p.wait((m) => m.type === 'state' && m.slide === 0 && m.question === null);
+
   // ---------- decks ----------
   const decks = (await json('/api/decks')).body;
   ok(decks.decks.length === 1 && decks.decks[0].id === 'builtin', 'the library starts with just the built-in deck');

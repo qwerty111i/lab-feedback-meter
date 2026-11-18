@@ -384,6 +384,26 @@ html.light .btn.icon .ic-moon { display: block; }
 .deckmeta { font-size: 12px; color: var(--muted-2); }
 .deckdel { flex: none; }
 
+/* ---------- presets ---------- */
+
+.planhint { margin-top: 10px; color: var(--blue); }
+#qedit[aria-pressed="true"] {
+  color: var(--green);
+  border-color: var(--green-line);
+  background: var(--green-soft);
+}
+.presetgroup { margin-top: 14px; }
+.presetgrouphead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px 6px;
+}
+.presetgrouphead .deckname { font-size: 13px; color: var(--muted); }
+.presetgroup .deckrow.current .deckname { color: var(--blue); }
+.presetnew { margin: 4px 0 0 4px; }
+
 /* ---------- sessions chooser ---------- */
 
 .chooser {

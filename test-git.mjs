@@ -169,6 +169,39 @@ try {
   ok(lastCommit?.parents?.[0] === 'basecommit1', 'the commit has the right parent');
   ok(lastRef?.sha === 'newcommit1', 'the branch is advanced to the new commit');
 
+  // ---- a named preset lives beside the decks ----
+  calls.length = 0;
+  lastTree = null;
+  lastCommit = null;
+  const createdPreset = await fetch(`${BASE}/api/presets/${body.id}`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Git preset' }),
+  });
+  const createdBody = await createdPreset.json();
+  ok(
+    createdPreset.status === 200 && createdBody.saved === 'newcommit1' && createdBody.preset,
+    'creating a preset commits it',
+  );
+  const presetAdded = (lastTree?.tree || []).filter((e) => e.sha !== null).map((e) => e.path);
+  ok(presetAdded.includes('decks/presets.json'), `presets.json lands beside the decks (${presetAdded.join(', ')})`);
+  ok(
+    /^Add question preset: /.test(lastCommit?.message || ''),
+    `the commit message names the preset (${lastCommit?.message})`,
+  );
+
+  calls.length = 0;
+  const savedQuestion = await fetch(`${BASE}/api/presets/${body.id}/${createdBody.preset.id}/1`, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ question: { type: 'freetext', prompt: 'Why?' } }),
+  });
+  ok(savedQuestion.status === 200, 'a slide question saves into the preset');
+  const planFile = JSON.parse(fs.readFileSync(path.join(DECKS, 'presets.json'), 'utf8'));
+  const storedPreset = planFile.decks?.[body.id]?.presets?.[0];
+  ok(storedPreset?.questions?.['1']?.prompt === 'Why?', 'the preset is written beside the decks');
+  ok(calls.length === 0, 'autosaving a question does not commit on every keystroke');
+
   // ---- deleting the deck removes it upstream ----
   const deckId = body.id;
   calls.length = 0;
@@ -178,6 +211,10 @@ try {
   ok(del.status === 200 && !delBody.gitProblem, 'deleting the deck commits cleanly too');
   const delEntries = (lastTree?.tree || []).filter((e) => e.sha === null).map((e) => e.path);
   ok(delEntries.some((p) => p.startsWith(`decks/${deckId}/`)), 'its slides are removed from the repo');
+  const delAdded = (lastTree?.tree || []).filter((e) => e.sha !== null).map((e) => e.path);
+  ok(delAdded.includes('decks/presets.json'), 'the preset file is committed with the deletion');
+  const planAfter = JSON.parse(fs.readFileSync(path.join(DECKS, 'presets.json'), 'utf8'));
+  ok(!planAfter.decks?.[deckId], 'and the deleted deck’s presets go with it');
 
   // ---- the library is empty again, and the index was committed along the way ----
   const after = await (await fetch(`${BASE}/api/state?s=${S}`, { headers: { cookie } })).json();

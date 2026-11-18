@@ -7,10 +7,13 @@
 //   sessions  several TAs each own one; own slide position, deck choice,
 //             question and answers
 //   decks     a shared library. One built-in deck (./slides, committed) plus
-//             uploaded PDFs kept under DATA_DIR/decks. Each session picks one.
+//             uploaded PDFs kept under decks/. Each session picks one.
+//   presets   a shared question plan per deck: a question for any slide, which
+//             asks itself on arrival and stops when the class moves on. Saved
+//             beside the decks, so they reach every TA through the same mirror.
 //   questions a live moment: the TA composes a question, opens it, students
 //             answer, the TA closes it. A new question clears the last.
-//             Types: comprehension | mcq | freetext | number
+//             Types: comprehension | mcq | multi | freetext | number
 //
 // Auth: POST /api/login with the presenter key sets an HttpOnly cookie holding
 // an HMAC of the key. The key never appears in a URL the app builds.
@@ -39,6 +42,7 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 // pushed to git (and so they survive locally without any configuration).
 const DECKS_DIR = process.env.DECKS_DIR ? path.resolve(process.env.DECKS_DIR) : path.join(__dirname, 'decks');
 const DECKS_FILE = path.join(DECKS_DIR, 'decks.json');
+const PRESETS_FILE = path.join(DECKS_DIR, 'presets.json');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 // The presenter pages live outside public/ so they cannot be fetched directly.
@@ -239,6 +243,246 @@ async function importDeck(name, buffer) {
 }
 
 // ---------------------------------------------------------------------------
+// Question presets (several named ones per deck)
+// ---------------------------------------------------------------------------
+
+/** deckId -> Map<presetId, { id, name, questions: Map<slideIndex, spec>, updatedAt }>
+ *
+ * A preset is a named plan for one deck: a question for any of its slides. A
+ * deck can carry several, so a TA can keep variants ("Week 1", "Week 2") or file
+ * someone else's questions beside their own. The deck is part of the identity
+ * because slide numbers only mean something alongside the deck they belong to.
+ * Presets hold no answers, so sessions never inherit another room's responses. */
+const deckPresets = new Map();
+
+function presetIdTaken(id) {
+  for (const list of deckPresets.values()) if (list.has(id)) return true;
+  return false;
+}
+
+function newPresetId() {
+  for (;;) {
+    let id = '';
+    for (let i = 0; i < CODE_LEN; i++) id += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+    if (!presetIdTaken(id)) return id;
+  }
+}
+
+/** Reduce a stored/sent question to the parts a preset may keep.
+ *
+ * Returns null for anything unusable, so a corrupt presets.json entry is
+ * dropped rather than becoming a half-valid question. Options only survive for
+ * the two option-based types; they mean nothing to the others. */
+function cleanPresetQuestion(v) {
+  if (!v || typeof v !== 'object') return null;
+  if (!QUESTION_TYPES.has(v.type)) return null;
+  const optionBased = v.type === 'mcq' || v.type === 'multi';
+  return {
+    type: v.type,
+    prompt: typeof v.prompt === 'string' ? v.prompt.slice(0, 200) : '',
+    options: optionBased && Array.isArray(v.options)
+      ? v.options.slice(0, MAX_OPTIONS).map((o) => String(o).slice(0, 120)).filter((o) => o.trim())
+      : [],
+  };
+}
+
+function readPresetQuestions(raw) {
+  const questions = new Map();
+  for (const [k, spec] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    const slide = Math.trunc(Number(k));
+    if (!Number.isInteger(slide) || slide < 0) continue;
+    const clean = cleanPresetQuestion(spec);
+    if (clean) questions.set(slide, clean);
+  }
+  return questions;
+}
+
+function loadPresets() {
+  let j;
+  try {
+    j = JSON.parse(fs.readFileSync(PRESETS_FILE, 'utf8'));
+  } catch {
+    return; // no presets yet
+  }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return;
+
+  if (j.decks && typeof j.decks === 'object' && !Array.isArray(j.decks)) {
+    for (const [deckId, v] of Object.entries(j.decks)) {
+      if (!deckId || !v || typeof v !== 'object') continue;
+      const list = new Map();
+      for (const p of Array.isArray(v.presets) ? v.presets : []) {
+        if (!p || typeof p.id !== 'string' || !p.id || list.has(p.id) || presetIdTaken(p.id)) continue;
+        const name = typeof p.name === 'string' ? p.name.trim().slice(0, 60) : '';
+        if (!name) continue;
+        list.set(p.id, {
+          id: p.id,
+          name,
+          questions: readPresetQuestions(p.questions),
+          updatedAt: Number(p.updatedAt) || Date.now(),
+        });
+      }
+      if (list.size) deckPresets.set(deckId, list);
+    }
+    return;
+  }
+
+  // The previous build kept exactly one unnamed plan per deck. Keep its work as
+  // "Preset 1" rather than dropping questions someone already wrote.
+  if (j.plans && typeof j.plans === 'object' && !Array.isArray(j.plans)) {
+    let migrated = false;
+    for (const [deckId, v] of Object.entries(j.plans)) {
+      if (!deckId || !v || typeof v !== 'object') continue;
+      const questions = readPresetQuestions(v.questions);
+      const id = newPresetId();
+      deckPresets.set(deckId, new Map([[
+        id,
+        { id, name: 'Preset 1', questions, updatedAt: Number(v.updatedAt) || Date.now() },
+      ]]));
+      migrated = true;
+    }
+    if (migrated) savePresetsNow();
+  }
+}
+
+function savePresetsNow() {
+  try {
+    fs.mkdirSync(DECKS_DIR, { recursive: true });
+    const out = {};
+    for (const [deckId, list] of deckPresets) {
+      if (!list.size) continue;
+      out[deckId] = {
+        presets: [...list.values()]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            updatedAt: p.updatedAt,
+            questions: Object.fromEntries([...p.questions].sort((a, b) => a[0] - b[0])),
+          })),
+      };
+    }
+    fs.writeFileSync(PRESETS_FILE, JSON.stringify({ decks: out }, null, 0));
+  } catch {
+    /* best effort */
+  }
+}
+
+function presetsForDeck(deckId) {
+  return deckPresets.get(String(deckId || '')) || null;
+}
+
+function presetById(deckId, presetId) {
+  const list = presetsForDeck(deckId);
+  return list ? list.get(String(presetId || '')) || null : null;
+}
+
+function presetQuestion(deckId, presetId, slide) {
+  const p = presetById(deckId, presetId);
+  return p ? p.questions.get(slide) || null : null;
+}
+
+function setPresetQuestion(deckId, presetId, slide, spec) {
+  const p = presetById(deckId, presetId);
+  if (!p) return false;
+  p.questions.set(slide, spec);
+  p.updatedAt = Date.now();
+  savePresetsNow();
+  return true;
+}
+
+function dropPresetQuestion(deckId, presetId, slide) {
+  const p = presetById(deckId, presetId);
+  if (!p || !p.questions.has(slide)) return false;
+  p.questions.delete(slide);
+  p.updatedAt = Date.now();
+  savePresetsNow();
+  return true;
+}
+
+function createPreset(deckId, name) {
+  const clean = String(name || '').trim().slice(0, 60);
+  if (!clean) return null;
+  const id = newPresetId();
+  const p = { id, name: clean, questions: new Map(), updatedAt: Date.now() };
+  let list = presetsForDeck(deckId);
+  if (!list) {
+    list = new Map();
+    deckPresets.set(String(deckId), list);
+  }
+  list.set(id, p);
+  savePresetsNow();
+  return p;
+}
+
+function removePreset(deckId, presetId) {
+  const list = presetsForDeck(deckId);
+  const p = list ? list.get(String(presetId || '')) : null;
+  if (!p) return null;
+  list.delete(p.id);
+  if (!list.size) deckPresets.delete(String(deckId));
+  savePresetsNow();
+  return p;
+}
+
+function renamePreset(deckId, presetId, name) {
+  const p = presetById(deckId, presetId);
+  const clean = String(name || '').trim().slice(0, 60);
+  if (!p || !clean) return null;
+  p.name = clean;
+  p.updatedAt = Date.now();
+  savePresetsNow();
+  return p;
+}
+
+/** The newest preset for a deck — what a session starts on when it picks a deck. */
+function latestPresetId(deckId) {
+  const list = presetsForDeck(deckId);
+  if (!list || !list.size) return null;
+  let best = null;
+  for (const p of list.values()) if (!best || p.updatedAt > best.updatedAt) best = p;
+  return best.id;
+}
+
+/** Every preset, flat, as the dashboard sees it. The client groups by deck. */
+function presetList() {
+  const out = [];
+  for (const [deckId, list] of deckPresets) {
+    const d = deckById(deckId);
+    for (const p of list.values()) {
+      out.push({
+        deckId,
+        deckName: d ? d.name : null,
+        slides: d ? d.files.length : 0,
+        id: p.id,
+        name: p.name,
+        questions: p.questions.size,
+        updatedAt: p.updatedAt,
+      });
+    }
+  }
+  return out.sort(
+    (a, b) =>
+      String(a.deckName || a.deckId).localeCompare(String(b.deckName || b.deckId)) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+/** A live question made from a preset entry. `fromPlan` lets navigation close it
+ *  when the class moves on, without touching ad-hoc questions. */
+function questionFromSpec(spec, open) {
+  return {
+    id: crypto.randomUUID(),
+    type: spec.type,
+    prompt: spec.prompt,
+    options: spec.options.slice(),
+    open,
+    answers: new Map(),
+    createdAt: Date.now(),
+    fromPlan: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Sessions
 // ---------------------------------------------------------------------------
 
@@ -262,6 +506,8 @@ function createSession(name) {
     deckId: null, // no deck chosen yet — the dashboard prompts for one
     slide: 0,
     question: null,
+    editing: false, // true while a TA is planning a preset's questions
+    presetId: null, // which named preset this session runs
     students: new Map(), // token -> lastSeenMs
     createdAt: Date.now(),
     lastSeenAt: Date.now(),
@@ -299,6 +545,7 @@ function deserializeQuestion(v) {
     open: v.open === true,
     answers,
     createdAt: Number(v.createdAt) || Date.now(),
+    fromPlan: v.fromPlan === true,
   };
 }
 
@@ -307,12 +554,16 @@ function loadSessions() {
     const j = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
     for (const [code, v] of Object.entries(j.sessions || {})) {
       if (!v || typeof v !== 'object') continue;
+      const deckId = decks.has(v.deckId) ? v.deckId : null;
+      const wanted = typeof v.presetId === 'string' ? v.presetId : null;
       sessions.set(code, {
         code,
         name: typeof v.name === 'string' ? v.name : 'Session',
-        deckId: decks.has(v.deckId) ? v.deckId : null,
+        deckId,
         slide: Number.isFinite(v.slide) ? v.slide : 0,
         question: deserializeQuestion(v.question),
+        // A saved preset may have been deleted while the app was down.
+        presetId: presetById(deckId, wanted) ? wanted : latestPresetId(deckId),
         students: new Map(),
         createdAt: Number(v.createdAt) || Date.now(),
         lastSeenAt: Number(v.lastSeenAt) || Date.now(),
@@ -336,6 +587,7 @@ function saveSoon() {
           name: s.name,
           deckId: s.deckId,
           slide: s.slide,
+          presetId: s.presetId,
           question: s.question
             ? {
                 id: s.question.id,
@@ -345,6 +597,7 @@ function saveSoon() {
                 open: s.question.open,
                 answers: Object.fromEntries(s.question.answers),
                 createdAt: s.question.createdAt,
+                fromPlan: s.question.fromPlan === true,
               }
             : null,
           createdAt: s.createdAt,
@@ -432,6 +685,9 @@ function presenterSnapshot(s, req) {
     session: { code: s.code, name: s.name, deckId: s.deckId },
     joinUrl: req ? sessionUrl(req, s.code) : undefined,
     decks: deckList(),
+    presets: presetList(),
+    editing: !!s.editing,
+    presetId: s.presetId || null,
     // Tells the dashboard whether uploaded decks outlive this server.
     persist: gitEnabled() ? 'git' : 'local',
     slide: s.slide,
@@ -634,6 +890,23 @@ app.get('/api/state', (req, res) => {
 // Decks API
 // ---------------------------------------------------------------------------
 
+/** Push the shared library (decks and presets, which live side by side) to git.
+ *  Never throws: a git problem is reported to the dashboard, not swallowed. */
+async function mirrorLibrary(message) {
+  try {
+    const r = await syncDecks(DECKS_DIR, message);
+    if (r.skipped) {
+      console.log(`  git: skipped (${r.skipped})`);
+      return { saved: null, gitProblem: null };
+    }
+    console.log(`  git: committed ${r.added} files as ${r.commit.slice(0, 7)}`);
+    return { saved: r.commit, gitProblem: null };
+  } catch (err) {
+    console.error(`  git: commit failed — ${err.message}`);
+    return { saved: null, gitProblem: err.message };
+  }
+}
+
 app.get('/api/decks', (req, res) => {
   if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
   res.json({ decks: deckList() });
@@ -649,19 +922,7 @@ app.post('/api/decks', express.raw({ type: 'application/pdf', limit: MAX_UPLOAD 
     console.log(`  deck added — ${deck.name} (${deck.files.length} slides)`);
 
     // Mirror the library to git, so an uploaded deck outlives an ephemeral disk.
-    let saved = null;
-    let gitProblem = null;
-    try {
-      const r = await syncDecks(DECKS_DIR, `Add deck: ${deck.name}`);
-      if (r.skipped) console.log(`  git: skipped (${r.skipped})`);
-      else {
-        saved = r.commit;
-        console.log(`  git: committed ${r.added} files as ${r.commit.slice(0, 7)}`);
-      }
-    } catch (err) {
-      gitProblem = err.message;
-      console.error(`  git: commit failed — ${err.message}`);
-    }
+    const { saved, gitProblem } = await mirrorLibrary(`Add deck: ${deck.name}`);
 
     res.json({ id: deck.id, name: deck.name, slides: deck.files.length, saved, gitProblem });
   } catch (err) {
@@ -678,6 +939,9 @@ app.delete('/api/decks/:id', async (req, res) => {
   const inUse = [...sessions.values()].filter((s) => s.deckId === id).length;
   decks.delete(id);
   fs.rmSync(d.dir, { recursive: true, force: true });
+  // The deck's presets go with it: their slide numbers no longer mean anything.
+  deckPresets.delete(id);
+  savePresetsNow();
   // Anything that was using it goes back to "no deck chosen", so the dashboard
   // asks for one again rather than silently showing the placeholders.
   for (const s of sessions.values()) {
@@ -685,24 +949,136 @@ app.delete('/api/decks/:id', async (req, res) => {
       s.deckId = null;
       s.slide = 0;
       s.question = null;
+      s.editing = false;
+      s.presetId = null;
     }
   }
   saveDecksSoonNow();
   saveSoon();
   broadcastAll();
 
-  let saved = null;
-  let gitProblem = null;
-  try {
-    const r = await syncDecks(DECKS_DIR, `Remove deck: ${d.name}`);
-    if (r.skipped) console.log(`  git: skipped (${r.skipped})`);
-    else saved = r.commit;
-  } catch (err) {
-    gitProblem = err.message;
-    console.error(`  git: commit failed — ${err.message}`);
-  }
+  const { saved, gitProblem } = await mirrorLibrary(`Remove deck: ${d.name}`);
 
   res.json({ ok: true, wasInUseBy: inUse, saved, gitProblem });
+});
+
+// ---------------------------------------------------------------------------
+// Presets API
+// ---------------------------------------------------------------------------
+
+app.get('/api/presets', (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
+  res.json({ presets: presetList() });
+});
+
+app.post('/api/presets/:deckId', async (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
+  const deck = deckById(String(req.params.deckId || ''));
+  if (!deck || !deck.files.length) return res.status(400).json({ error: 'no such deck' });
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+  // Names are how TAs tell variants apart, so they must not collide on a deck.
+  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 60) : '';
+  if (!name) return res.status(400).json({ error: 'give the preset a name' });
+  const list = presetsForDeck(deck.id);
+  if (list && [...list.values()].some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(400).json({ error: 'that deck already has a preset with that name' });
+  }
+
+  const p = createPreset(deck.id, name);
+  console.log(`  preset added — ${deck.name} / ${p.name}`);
+  broadcastPresenters();
+  const { saved, gitProblem } = await mirrorLibrary(`Add question preset: ${deck.name} / ${p.name}`);
+  res.json({ preset: { id: p.id, name: p.name, questions: 0 }, saved, gitProblem });
+});
+
+/** Save one slide's question into a preset (autosaved while editing).
+ *
+ * Writing the preset also refreshes any editing session looking at that slide,
+ * so the dashboard never shows text the preset does not have. No git commit
+ * here: typing would otherwise make one commit per pause. Leaving edit mode,
+ * renaming, or deleting commits the whole preset once. */
+app.put('/api/presets/:deckId/:presetId/:slide', (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
+  const deck = deckById(String(req.params.deckId || ''));
+  if (!deck || !deck.files.length) return res.status(400).json({ error: 'no such deck' });
+  const preset = presetById(deck.id, req.params.presetId);
+  if (!preset) return res.status(404).json({ error: 'no such preset' });
+  const slide = Math.trunc(Number(req.params.slide));
+  if (!Number.isInteger(slide) || slide < 0 || slide >= deck.files.length) {
+    return res.status(400).json({ error: 'no such slide in that deck' });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (body.question == null) {
+    dropPresetQuestion(deck.id, preset.id, slide);
+  } else {
+    const spec = cleanPresetQuestion(body.question);
+    if (!spec) return res.status(400).json({ error: 'that question is not valid' });
+    setPresetQuestion(deck.id, preset.id, slide, spec);
+  }
+
+  // Keep every editing session on this slide in step with the preset it just
+  // wrote, so a broadcast can never show stale text in the composer.
+  for (const s of sessions.values()) {
+    if (!s.editing || s.deckId !== deck.id || s.presetId !== preset.id || s.slide !== slide) continue;
+    const spec = presetQuestion(deck.id, preset.id, slide);
+    if (!spec) {
+      s.question = null;
+    } else if (s.question && s.question.fromPlan) {
+      s.question.type = spec.type;
+      s.question.prompt = spec.prompt;
+      s.question.options = spec.options.slice();
+      s.question.open = false;
+      s.question.answers.clear();
+    } else {
+      s.question = questionFromSpec(spec, false);
+    }
+  }
+  broadcastPresenters();
+  res.json({ ok: true, questions: preset.questions.size });
+});
+
+app.patch('/api/presets/:deckId/:presetId', async (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
+  const deck = deckById(String(req.params.deckId || ''));
+  const preset = deck ? presetById(deck.id, req.params.presetId) : null;
+  if (!deck || !preset) return res.status(404).json({ error: 'no such preset' });
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 60) : '';
+  if (!name) return res.status(400).json({ error: 'give the preset a name' });
+  const list = presetsForDeck(deck.id);
+  if ([...list.values()].some((p) => p.id !== preset.id && p.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(400).json({ error: 'that deck already has a preset with that name' });
+  }
+  const oldName = preset.name;
+  renamePreset(deck.id, preset.id, name);
+  broadcastPresenters();
+  const { saved, gitProblem } = await mirrorLibrary(`Rename question preset: ${deck.name} / ${oldName} → ${name}`);
+  res.json({ ok: true, saved, gitProblem });
+});
+
+app.delete('/api/presets/:deckId/:presetId', async (req, res) => {
+  if (!presenterAllowed(req)) return res.status(401).json({ error: 'not signed in' });
+  const deckId = String(req.params.deckId || '');
+  const deck = deckById(deckId);
+  const preset = deck ? presetById(deckId, req.params.presetId) : null;
+  if (!deck || !preset) return res.status(404).json({ error: 'no such preset' });
+  removePreset(deckId, preset.id);
+  console.log(`  preset removed — ${deck.name} / ${preset.name}`);
+
+  // Sessions running it fall back to the deck's newest remaining preset.
+  for (const s of sessions.values()) {
+    if (s.presetId !== preset.id) continue;
+    s.presetId = latestPresetId(deckId);
+    if (s.editing) {
+      s.question = null;
+      arriveAtSlide(s, { ask: false });
+    }
+  }
+  broadcastPresenters();
+  const { saved, gitProblem } = await mirrorLibrary(`Remove question preset: ${deck.name} / ${preset.name}`);
+  res.json({ ok: true, saved, gitProblem });
 });
 
 // ---------------------------------------------------------------------------
@@ -816,6 +1192,9 @@ function applyQuestion(s, msg) {
 
   if (action === 'clear') {
     s.question = null;
+    // In edit mode the composer IS the preset, so clearing it removes this
+    // slide's question instead of just the live copy.
+    if (s.editing && s.deckId && s.presetId) dropPresetQuestion(s.deckId, s.presetId, s.slide);
     return true;
   }
 
@@ -857,6 +1236,9 @@ function applyQuestion(s, msg) {
   }
 
   if (action === 'open' || action === 'close') {
+    // A preset question opens by arriving on its slide, never by hand while
+    // planning: a stray click must not put a half-written question on screens.
+    if (s.editing && action === 'open') return false;
     s.question.open = action === 'open';
     return true;
   }
@@ -906,6 +1288,23 @@ function applyAnswer(s, token, msg) {
   if (!text) q.answers.delete(token);
   else q.answers.set(token, text);
   return true;
+}
+
+/** Place the question that belongs to the slide the session just arrived on.
+ *
+ * A preset question is cleared the moment the class leaves its slide: if the
+ * next slide has none, the card and results empty rather than showing a stale
+ * question. Ad-hoc questions (asked by hand) are deliberately left alone, so the
+ * manual workflow still works as before. */
+function arriveAtSlide(s, { ask }) {
+  if (s.question && s.question.fromPlan) s.question = null;
+  const spec = presetQuestion(s.deckId, s.presetId, s.slide);
+  if (spec) {
+    s.question = questionFromSpec(spec, ask);
+  } else if (s.editing) {
+    // The composer shows this slide's preset; the last question is not it.
+    s.question = null;
+  }
 }
 
 function handle(ws, raw) {
@@ -979,6 +1378,47 @@ function handle(ws, raw) {
       break;
     }
 
+    case 'edit-plan': {
+      if (meta.role !== 'presenter') break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
+      const on = msg.on === true;
+      if (on === !!s.editing) break;
+      s.editing = on;
+      // Start from the selected preset's question for this slide, not whatever
+      // was live before.
+      s.question = null;
+      arriveAtSlide(s, { ask: false });
+      s.lastSeenAt = Date.now();
+      saveSoon();
+      broadcastSession(s.code);
+      // The whole editing session lands as one commit, not one per keystroke.
+      if (!on) {
+        const deckName = deckById(s.deckId)?.name || s.deckId || 'deck';
+        const p = presetById(s.deckId, s.presetId);
+        if (p) void mirrorLibrary(`Update question preset: ${deckName} / ${p.name}`);
+      }
+      break;
+    }
+
+    case 'select-preset': {
+      if (meta.role !== 'presenter') break;
+      const s = sessions.get(meta.session);
+      if (!s) break;
+      const p = presetById(s.deckId, msg.presetId);
+      if (!p || p.id === s.presetId) break;
+      s.presetId = p.id;
+      // While planning, show the newly chosen preset's question for this slide.
+      if (s.editing) {
+        s.question = null;
+        arriveAtSlide(s, { ask: false });
+      }
+      s.lastSeenAt = Date.now();
+      saveSoon();
+      broadcastSession(s.code);
+      break;
+    }
+
     case 'set-deck': {
       if (meta.role !== 'presenter') break;
       const s = sessions.get(meta.session);
@@ -986,8 +1426,11 @@ function handle(ws, raw) {
       const id = String(msg.deckId || '');
       if (!decks.has(id) || id === s.deckId) break;
       s.deckId = id;
+      s.presetId = latestPresetId(id); // sessions start on the newest preset
       s.slide = 0;
       s.question = null; // answers belong to the old deck's question
+      // Editing survives a deck switch: the preset being edited is the new deck's.
+      arriveAtSlide(s, { ask: !s.editing });
       s.lastSeenAt = Date.now();
       saveSoon();
       broadcastSession(s.code);
@@ -1001,6 +1444,7 @@ function handle(ws, raw) {
       const next = clampSlide(s, msg.index);
       if (next === s.slide) break;
       s.slide = next;
+      arriveAtSlide(s, { ask: !s.editing });
       s.lastSeenAt = Date.now();
       saveSoon();
       broadcastSession(s.code);
@@ -1013,6 +1457,12 @@ function handle(ws, raw) {
       if (!s) break;
       s.question = null;
       s.slide = 0;
+      // A reset is a deliberate clean slate: show the first slide's preset
+      // question, but do not open it, even when there is one.
+      if (s.editing) {
+        const spec = presetQuestion(s.deckId, s.presetId, 0);
+        if (spec) s.question = questionFromSpec(spec, false);
+      }
       s.lastSeenAt = Date.now();
       saveSoon();
       broadcastSession(s.code);
@@ -1060,10 +1510,12 @@ try {
 // ---------------------------------------------------------------------------
 
 loadDecks();
+loadPresets();
 loadSessions();
 server.listen(PORT, () => {
   console.log(`\n  CS 2200 Lab Feedback Meter`);
   console.log(`  presenter http://localhost:${PORT}/present${PRESENTER_KEY ? '  (key required)' : ''}`);
   console.log(`  decks     ${deckList().length} in the library`);
+  console.log(`  presets   ${presetList().length} saved`);
   console.log(`  sessions  ${sessions.size} saved\n`);
 });

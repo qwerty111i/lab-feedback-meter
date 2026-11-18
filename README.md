@@ -125,6 +125,8 @@ Then open the presenter page, and press `Ctrl+C` in the demo terminal when done.
 |---|---|
 | Next / previous slide | `→` `Space` / `←`, or the arrow buttons |
 | Choose a deck | **Decks** in the app bar |
+| Edit a preset’s questions | **Edit preset** next to the arrows, or **Presets** → **Edit** |
+| Switch the running preset | **Presets** → click the preset |
 | Ask a question | pick a type, write it, press **Ask students** |
 | Stop answers | press **Stop answers** (red) |
 | Discard the question | **Clear question** |
@@ -154,6 +156,30 @@ and changing the type warns you first only when answers would actually be lost.
 Bars are scaled against the number of students who **answered**, not everyone
 present — so a short bar means the room has not replied yet, not that everyone is
 fine. The panel header says how many answered.
+
+### Question presets
+
+A deck can hold several **named presets**, each a set of questions for that
+deck's slides. You edit them once, then a session runs the one you pick.
+
+1. Open **Presets**, then **Edit** on a preset (or **+ New preset**).
+2. Go to a slide, type its question and options. It **autosaves** — the card
+   says "Saved".
+3. Press **Finish editing** when you have covered the slides you want.
+
+During class, **Edit preset** in the nav row edits the running preset, and
+clicking a preset in **Presets** switches which one the session runs. Arriving on
+a slide with a question **asks it automatically**; moving on **clears it** — the
+question card and results empty out when the next slide has no question. Slides
+with no question ask nothing. Use **Remove from this slide** to take a question
+out of the preset.
+
+Presets are named, so one deck can carry variants ("Week 1", "Week 2") or a
+colleague's questions beside your own; names are unique inside a deck. They are
+shared and saved in `decks/presets.json`, so with a GitHub token they survive a
+restart along with uploaded decks. They hold questions, never answers, so a
+preset never inherits another session's responses. Deleting a deck deletes its
+presets.
 
 ---
 
@@ -257,6 +283,7 @@ Everything else is locked to your key.
 | Dashboard page `/present` | **401** | served |
 | Session list `/api/sessions` | **401** | served |
 | Session data `/api/state` | **401** | served |
+| Question presets `/api/presets` | **401** | served |
 | WebSocket — presenter role | **refused, socket closed** | full control |
 | WebSocket — student role | open, for a real session | open |
 
@@ -328,6 +355,7 @@ lab-feedback-meter/
 ├── scripts/
 │   └── import-slides.mjs  PDF → ./slides images
 ├── slides/                optional built-in deck — empty unless you import
+├── decks/                 shared deck library + presets.json (committed for git persistence)
 ├── data/                  saved sessions (git-ignored)
 ├── test-e2e.mjs           counting behaviour            (npm test)
 ├── test-auth.mjs          who-can-access checks         (npm run test:auth)

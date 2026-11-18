@@ -20,6 +20,7 @@
     <span class="stat"><b id="stu">0</b>present</span>
     <span class="spacer"></span>
     <button class="btn outlined" id="decks">Decks</button>
+    <button class="btn outlined" id="presets">Presets</button>
     <button class="btn icon" id="showqr" aria-label="Show the join QR code full screen" title="Show the join QR code full screen">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z" fill="currentColor" stroke="none"/><path d="M19 19h2v2h-2z" fill="currentColor" stroke="none"/></svg>
     </button>
@@ -57,16 +58,18 @@
           <option value="number">Number</option>
         </select>
         <button class="btn poll" id="openq" aria-pressed="false" title="Ask this question now">Ask students</button>
+        <button class="btn outlined" id="qedit" hidden title="Edit this preset's questions">Edit preset</button>
         <span class="meta" id="posn">slide 0 of 0</span>
       </div>
     </section>
 
     <aside class="side">
       <section class="card">
-        <div class="cardhead"><h2>Question</h2><span class="hint" id="qstatus">Not asked yet</span></div>
+        <div class="cardhead"><h2 id="qhead">Question</h2><span class="hint" id="qstatus">Not asked yet</span></div>
         <input class="newinput" id="qprompt" type="text" maxlength="200" placeholder="Ask something…" autocomplete="off">
         <label class="qoptlabel" id="qoptlabel" for="qoptions" hidden>One option per line</label>
         <textarea class="newinput qoptions" id="qoptions" rows="4" maxlength="1200" hidden placeholder="Yes&#10;No&#10;Not sure"></textarea>
+        <p class="hintline planhint" id="planhint" hidden></p>
         <div class="qrow"><button class="btn text" id="qclear">Clear question</button></div>
       </section>
 
@@ -85,6 +88,17 @@
       <div class="modalfoot">
         <button class="btn outlined" id="deckupload">Upload PDF</button>
         <button class="btn text" id="deckclose">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="presetmodal" hidden>
+    <div class="modalcard">
+      <h2>Question presets</h2>
+      <p class="hintline" id="presethint">One preset per deck: give any slide a question, and it asks itself when you reach that slide.</p>
+      <div id="presetlist" class="decklist"></div>
+      <div class="modalfoot">
+        <button class="btn text" id="presetclose">Close</button>
       </div>
     </div>
   </div>
@@ -157,8 +171,32 @@
       const s = state;
       if (!s) return;
 
+      // Plan-editor bookkeeping: a new slide means a new question, and a mode
+      // change means starting from the server's copy again.
+      const key = planKeyFor(s);
+      if (key !== planKey) {
+        planKey = key;
+        planTouched = false;
+        stopPlanTimer();
+      }
+      if (!!s.editing !== lastEditing) {
+        lastEditing = !!s.editing;
+        planTouched = false;
+        stopPlanTimer();
+      }
+
+      // Rapid arrow clicks: keep moving from the slide we asked for, not from
+      // the last one the server has echoed back yet.
+      const deckNow = s.session && s.session.deckId;
+      if (deckNow !== lastDeckForSlide) {
+        lastDeckForSlide = deckNow;
+        pendingSlide = null;
+      }
+      if (pendingSlide !== null && s.slide === pendingSlide) pendingSlide = null;
+
       $('stu').textContent = s.students;
-      $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}`;
+      const active = activePreset(s);
+      $('posn').textContent = `slide ${s.slideCount ? s.slide + 1 : 0} of ${s.slideCount}${active ? ` · ${active.name}` : ''}`;
       if (s.session) {
         $('sessionname').textContent = s.session.name;
         document.title = `${s.session.name} — CS 2200 Lab Feedback Meter`;
@@ -183,32 +221,75 @@
       renderQuestion(s);
       renderResults(s.question, s.students);
       renderDecks(s);
+      renderPresets(s);
+    }
+
+    function paintComposerOptions() {
+      const type = $('qtype').value;
+      const showOptions = type === 'mcq' || type === 'multi';
+      $('qoptions').hidden = !showOptions;
+      $('qoptlabel').hidden = !showOptions;
     }
 
     function renderQuestion(s) {
       const q = s.question;
+      const editing = !!s.editing;
       const promptEl = $('qprompt');
       const optEl = $('qoptions');
       const typeEl = $('qtype');
 
       // Only mirror the server when the user is not mid-change: a broadcast
       // arriving between their pick and its round-trip would otherwise snap the
-      // select back and look like the dropdown does nothing.
-      if (q && document.activeElement !== typeEl) typeEl.value = q.type;
+      // select back, and an autosave in flight must not be overwritten by the
+      // older copy the server is still broadcasting.
+      if (!editing || !planTouched) {
+        if (q && document.activeElement !== typeEl) typeEl.value = q.type;
+        if (editing && !q) typeEl.value = 'comprehension';
+        if (document.activeElement !== promptEl) promptEl.value = q ? q.prompt : '';
+        if (document.activeElement !== optEl) optEl.value = q ? q.options.join('\n') : '';
+      }
 
-      if (document.activeElement !== promptEl) promptEl.value = q ? q.prompt : '';
-      if (document.activeElement !== optEl) optEl.value = q ? q.options.join('\n') : '';
-
-      const showOptions = !!q && (q.type === 'mcq' || q.type === 'multi');
-      optEl.hidden = !showOptions;
-      $('qoptlabel').hidden = !showOptions;
+      paintComposerOptions();
 
       const open = !!(q && q.open);
       const btn = $('openq');
+      btn.hidden = editing;
       btn.setAttribute('aria-pressed', String(open));
       btn.textContent = open ? 'Stop answers' : 'Ask students';
       btn.title = open ? 'Stop accepting answers' : 'Ask this question now';
-      $('qstatus').textContent = open ? 'Asking now' : q ? 'Paused' : 'Not asked yet';
+
+      const editBtn = $('qedit');
+      const preset = activePreset(s);
+      editBtn.hidden = !editing && !preset;
+      editBtn.textContent = editing ? 'Finish editing' : 'Edit preset';
+      editBtn.setAttribute('aria-pressed', String(editing));
+      editBtn.title = editing
+        ? 'Finish editing and go back to running the preset'
+        : 'Edit this preset’s questions';
+
+      $('qhead').textContent = editing && preset ? `Question · ${preset.name}` : 'Question';
+      $('qclear').textContent = editing ? 'Remove from this slide' : 'Clear question';
+
+      const hint = $('planhint');
+      hint.hidden = !editing;
+      if (editing) {
+        const name = preset ? preset.name : 'this preset';
+        hint.textContent = q
+          ? `Saved in “${name}”. It asks itself when you reach this slide, and stops on the next.`
+          : `Type a question to save it in “${name}”. It will ask itself when you reach this slide.`;
+      }
+
+      $('qstatus').textContent = editing
+        ? planTouched
+          ? 'Saving…'
+          : q
+            ? 'Saved'
+            : 'No question yet'
+        : open
+          ? 'Asking now'
+          : q
+            ? 'Paused'
+            : 'Not asked yet';
     }
 
     function renderResults(q, present) {
@@ -280,7 +361,11 @@
         `</div>`).join('');
 
       for (const b of list.querySelectorAll('.deckpick')) {
-        b.onclick = () => { send({ type: 'set-deck', deckId: b.dataset.id }); closeDecks(); };
+        b.onclick = () => {
+          flushPlan();
+          send({ type: 'set-deck', deckId: b.dataset.id });
+          closeDecks();
+        };
       }
       for (const b of list.querySelectorAll('.deckdel')) {
         b.onclick = () => deleteDeck(b.dataset.id);
@@ -335,6 +420,7 @@
               ? ` Not saved to GitHub: ${r.gitProblem}`
               : '';
           showToast(`Deck added — ${r.slides} slides. Showing it now.${suffix}`, r.gitProblem ? 'error' : 'ok');
+          flushPlan();
           send({ type: 'set-deck', deckId: r.id });
           closeDecks();
         } else {
@@ -345,13 +431,307 @@
       xhr.send(file);
     }
 
+    // ---- question presets ----
+    //
+    // One preset per deck: a question attached to any slide. In "planning" mode
+    // the Question card edits that slide's saved question and autosaves it. In
+    // class, arriving on a slide asks its question; moving on stops it.
+    let planKey = '';        // "deck|preset|slide" the composer is showing
+    let planTouched = false; // has the TA changed this slide's fields?
+    let lastEditing = false;
+    let planTimer = null;
+    let pendingSlide = null;   // the slide a goto has asked for but not seen yet
+    let lastDeckForSlide = null;
+
+    function planKeyFor(s) {
+      return s && s.session ? `${s.session.deckId || ''}|${s.presetId || ''}|${s.slide}` : '';
+    }
+
+    function activePreset(s) {
+      const src = s || state || {};
+      return (src.presets || []).find((p) => p.id === src.presetId) || null;
+    }
+
+    function stopPlanTimer() {
+      if (planTimer) clearTimeout(planTimer);
+      planTimer = null;
+    }
+
+    async function savePlanNow() {
+      stopPlanTimer();
+      if (!state || !state.editing || !state.session || !state.session.deckId || !state.presetId) return;
+      if (!planTouched) return;
+      // Capture the target before awaiting: a slide change while the request is
+      // in flight must still save the slide the TA was editing.
+      const deckId = state.session.deckId;
+      const presetId = state.presetId;
+      const slide = state.slide;
+      const question = {
+        type: $('qtype').value,
+        prompt: $('qprompt').value.trim(),
+        options: splitOptions(),
+      };
+      planTouched = false;
+      try {
+        const r = await fetch(
+          `/api/presets/${encodeURIComponent(deckId)}/${encodeURIComponent(presetId)}/${slide}`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ question }),
+          },
+        );
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (state && state.editing && planKeyFor(state) === `${deckId}|${presetId}|${slide}`) {
+          $('qstatus').textContent = 'Saved';
+        }
+      } catch (e) {
+        planTouched = true;
+        showToast('Could not save this question.', 'error');
+      }
+    }
+
+    function planChanged() {
+      if (!state || !state.editing) return;
+      planTouched = true;
+      $('qstatus').textContent = 'Saving…';
+      stopPlanTimer();
+      planTimer = setTimeout(() => { void savePlanNow(); }, 700);
+    }
+
+    // Save before anything that would navigate away from this slide.
+    function flushPlan() {
+      stopPlanTimer();
+      if (state && state.editing && planTouched) void savePlanNow();
+    }
+
+    async function clearPlan() {
+      stopPlanTimer();
+      planTouched = false;
+      if (!state || !state.session || !state.session.deckId || !state.presetId) return;
+      const deckId = state.session.deckId;
+      const presetId = state.presetId;
+      try {
+        const r = await fetch(
+          `/api/presets/${encodeURIComponent(deckId)}/${encodeURIComponent(presetId)}/${state.slide}`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ question: null }),
+          },
+        );
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      } catch (e) {
+        showToast('Could not clear this question.', 'error');
+      }
+    }
+
+    function setEditing(on) {
+      if (!state) return;
+      if (on && !state.editing) {
+        const answered = (state.question && state.question.results && state.question.results.answered) || 0;
+        if (answered > 0) {
+          const plural = answered === 1 ? '' : 's';
+          if (!confirm(`Start planning? That clears the ${answered} answer${plural} collected so far.`)) return;
+        }
+      }
+      flushPlan();
+      send({ type: 'edit-plan', on });
+    }
+
+    // ---- presets modal ----
+
+    function renderPresets(s) {
+      const list = $('presetlist');
+      const decks = s.decks || [];
+      const presets = s.presets || [];
+      const current = s.session && s.session.deckId;
+      $('presethint').textContent = s.persist === 'git'
+        ? 'A deck can hold several named presets. Edit one to give its slides questions; they ask themselves as you reach them and stop when you move on. Saved to GitHub.'
+        : 'A deck can hold several named presets. Edit one to give its slides questions; they ask themselves as you reach them and stop when you move on.';
+
+      const key = JSON.stringify({
+        decks: decks.map((d) => [d.id, d.name, d.slides]),
+        presets: presets.map((p) => [p.id, p.deckId, p.name, p.questions]),
+        current,
+        active: s.presetId,
+        editing: !!s.editing,
+      });
+      if (list.dataset.key === key) return;
+      list.dataset.key = key;
+
+      const byDeck = new Map();
+      for (const p of presets) {
+        if (!byDeck.has(p.deckId)) byDeck.set(p.deckId, []);
+        byDeck.get(p.deckId).push(p);
+      }
+
+      list.innerHTML = decks.length
+        ? decks.map((d) => {
+            const rows = (byDeck.get(d.id) || []).map((p) => {
+              const running = p.id === s.presetId;
+              const state = running ? (s.editing ? 'editing' : 'running') : '';
+              const count = p.questions
+                ? `${p.questions} question${p.questions === 1 ? '' : 's'}`
+                : 'no questions yet';
+              return (
+                `<div class="deckrow${running ? ' current' : ''}">` +
+                `<button class="deckpick presetuse-row" data-deck="${esc(d.id)}" data-preset="${esc(p.id)}" title="Run this preset in this session">` +
+                `<span class="deckname">${esc(p.name)}${state ? ` · ${state}` : ''}</span>` +
+                `<span class="deckmeta">${esc(count)}</span>` +
+                `</button>` +
+                `<button class="btn text presetedit" data-deck="${esc(d.id)}" data-preset="${esc(p.id)}" title="Edit this preset’s questions">Edit</button>` +
+                `<button class="btn text presetrename" data-deck="${esc(d.id)}" data-preset="${esc(p.id)}">Rename</button>` +
+                `<button class="btn text deckdel planwipe" data-deck="${esc(d.id)}" data-preset="${esc(p.id)}">Delete</button>` +
+                `</div>`
+              );
+            }).join('');
+            return (
+              `<div class="presetgroup">` +
+              `<div class="presetgrouphead">` +
+              `<span class="deckname">${esc(d.name)}</span>` +
+              `<span class="deckmeta">${d.slides} slide${d.slides === 1 ? '' : 's'}${d.id === current ? ' · showing' : ''}</span>` +
+              `</div>` +
+              (rows || '<p class="hintline">No presets for this deck yet.</p>') +
+              `<button class="btn text presetnew" data-deck="${esc(d.id)}">+ New preset</button>` +
+              `</div>`
+            );
+          }).join('')
+        : '<p class="dim">No decks yet. Add one above.</p>';
+
+      for (const b of list.querySelectorAll('.presetuse-row')) b.onclick = () => usePreset(b.dataset.deck, b.dataset.preset);
+      for (const b of list.querySelectorAll('.presetedit')) b.onclick = () => editPreset(b.dataset.deck, b.dataset.preset);
+      for (const b of list.querySelectorAll('.presetrename')) b.onclick = () => renamePreset(b.dataset.deck, b.dataset.preset);
+      for (const b of list.querySelectorAll('.planwipe')) b.onclick = () => deletePreset(b.dataset.deck, b.dataset.preset);
+      for (const b of list.querySelectorAll('.presetnew')) b.onclick = () => createPreset(b.dataset.deck);
+    }
+
+    /** Enter planning mode on a preset: pick the deck, select the preset, edit. */
+    function editPreset(deckId, presetId) {
+      if (!state) return;
+      const answered = (state.question && state.question.results && state.question.results.answered) || 0;
+      const curDeck = state.session && state.session.deckId;
+      if (!state.editing && answered > 0) {
+        const plural = answered === 1 ? '' : 's';
+        if (!confirm(`Start planning? That clears the ${answered} answer${plural} collected so far.`)) return;
+      }
+      // Editing first, so changing deck cannot auto-ask anything on the way.
+      send({ type: 'edit-plan', on: true });
+      if (deckId !== curDeck) send({ type: 'set-deck', deckId });
+      send({ type: 'select-preset', presetId });
+      closePresets();
+    }
+
+    /** Make a preset the one this session runs, without opening the editor. */
+    function usePreset(deckId, presetId) {
+      if (!state) return;
+      const curDeck = state.session && state.session.deckId;
+      if (deckId !== curDeck) send({ type: 'set-deck', deckId });
+      send({ type: 'select-preset', presetId });
+      if (state.editing) send({ type: 'edit-plan', on: false });
+      closePresets();
+      showToast('Preset selected — its questions apply as you reach each slide.');
+    }
+
+    async function createPreset(deckId) {
+      const taken = ((state && state.presets) || []).filter((p) => p.deckId === deckId).length;
+      const name = prompt('Name this preset', `Preset ${taken + 1}`);
+      if (name === null) return;
+      const clean = name.trim();
+      if (!clean) { showToast('Give the preset a name.', 'error'); return; }
+      try {
+        const r = await fetch(`/api/presets/${encodeURIComponent(deckId)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: clean }),
+        });
+        let j = {};
+        try { j = await r.json(); } catch (e) { /* not json */ }
+        if (!r.ok) {
+          showToast(`Could not create the preset: ${j.error || 'HTTP ' + r.status}`, 'error');
+          return;
+        }
+        if (j.gitProblem) showToast(`Preset created, but not saved to GitHub: ${j.gitProblem}`, 'error');
+        editPreset(deckId, j.preset.id);
+      } catch (e) {
+        showToast(`Could not create the preset: ${e.message}`, 'error');
+      }
+    }
+
+    async function renamePreset(deckId, presetId) {
+      const p = ((state && state.presets) || []).find((x) => x.id === presetId);
+      if (!p) return;
+      const name = prompt('Rename this preset', p.name);
+      if (name === null) return;
+      const clean = name.trim();
+      if (!clean) { showToast('Give the preset a name.', 'error'); return; }
+      try {
+        const r = await fetch(
+          `/api/presets/${encodeURIComponent(deckId)}/${encodeURIComponent(presetId)}`,
+          {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: clean }),
+          },
+        );
+        let j = {};
+        try { j = await r.json(); } catch (e) { /* not json */ }
+        if (!r.ok) { showToast(`Could not rename the preset: ${j.error || 'HTTP ' + r.status}`, 'error'); return; }
+        if (j.gitProblem) showToast(`Renamed here, but not saved to GitHub: ${j.gitProblem}`, 'error');
+        else showToast('Preset renamed.');
+      } catch (e) {
+        showToast(`Could not rename the preset: ${e.message}`, 'error');
+      }
+    }
+
+    async function deletePreset(deckId, presetId) {
+      const p = ((state && state.presets) || []).find((x) => x.id === presetId);
+      const name = p ? p.name : 'this preset';
+      const n = p ? p.questions : 0;
+      const plural = n === 1 ? '' : 's';
+      if (!confirm(`Delete the preset "${name}"? Its ${n} question${plural} go too.`)) return;
+      try {
+        const r = await fetch(
+          `/api/presets/${encodeURIComponent(deckId)}/${encodeURIComponent(presetId)}`,
+          { method: 'DELETE' },
+        );
+        let j = {};
+        try { j = await r.json(); } catch (e) { /* not json */ }
+        if (!r.ok) { showToast('Could not delete that preset.', 'error'); return; }
+        if (j.gitProblem) showToast(`Preset deleted, but not removed from GitHub: ${j.gitProblem}`, 'error');
+        else showToast('Preset deleted.');
+      } catch (e) {
+        showToast('Could not delete that preset.', 'error');
+      }
+    }
+
+    function openPresets() { $('presetmodal').hidden = false; }
+    function closePresets() { $('presetmodal').hidden = true; }
+
+    $('presets').onclick = openPresets;
+    $('presetclose').onclick = closePresets;
+    $('presetmodal').addEventListener('click', (e) => { if (e.target === $('presetmodal')) closePresets(); });
+
+    $('qedit').onclick = () => {
+      if (!state) return;
+      if (state.editing) { setEditing(false); return; }
+      // Planning edits one named preset; pick or create one first.
+      if (state.presetId) setEditing(true);
+      else openPresets();
+    };
+
+    // Autosave while planning: debounced so typing is not one request per key.
+    $('qprompt').addEventListener('input', planChanged);
+    $('qoptions').addEventListener('input', planChanged);
+
     // ---- question controls ----
     //
     // The composer describes the question; one button asks it. The type select
     // has NO side effects — it is only read when a question is created, and it
     // is disabled while one exists, so picking a type can never silently wipe
     // collected answers. To ask a different type: Clear, pick, Ask.
-    const splitOptions = () => $('qoptions').value.split('\n').map((o) => o.trim()).filter(Boolean).slice(0, 8);
+    const splitLines = (v) => String(v || '').split('\n').map((o) => o.trim()).filter(Boolean).slice(0, 8);
+    const splitOptions = () => splitLines($('qoptions').value);
 
     const askPayload = () => ({
       type: 'question',
@@ -366,9 +746,16 @@
     // Changing the type starts a question of that type. It only asks first when
     // answers would actually be lost, which is the only case worth interrupting.
     $('qtype').onchange = () => {
+      // While planning, the type is part of the saved preset, not a live change.
+      if (state && state.editing) {
+        paintComposerOptions();
+        planChanged();
+        return;
+      }
+
       const q = state && state.question;
       // No question yet: the select just decides what "Ask students" will create.
-      if (!q) return;
+      if (!q) { paintComposerOptions(); return; }
 
       const answered = (q.results && q.results.answered) || 0;
       if (answered > 0) {
@@ -393,22 +780,43 @@
     };
 
     $('qprompt').addEventListener('change', () => {
+      if (state && state.editing) { flushPlan(); return; }
       if (state && state.question) {
         send({ type: 'question', action: 'update', question: { prompt: $('qprompt').value } });
       }
     });
     $('qoptions').addEventListener('change', () => {
+      if (state && state.editing) { flushPlan(); return; }
       if (state && state.question) {
         send({ type: 'question', action: 'update', question: { options: splitOptions() } });
       }
     });
-    $('qclear').onclick = () => send({ type: 'question', action: 'clear' });
+    $('qclear').onclick = () => {
+      if (state && state.editing) { void clearPlan(); return; }
+      send({ type: 'question', action: 'clear' });
+    };
 
     // ---- navigation and chrome ----
-    $('prev').onclick = () => send({ type: 'goto', index: state.slide - 1 });
-    $('next').onclick = () => send({ type: 'goto', index: state.slide + 1 });
+    // Leaving a slide saves the plan first; the request keeps its own slide
+    // number, so a late response cannot land on the next slide.
+    function goBy(delta) {
+      if (!state) return;
+      const base = pendingSlide !== null ? pendingSlide : state.slide;
+      const next = Math.max(0, Math.min(state.slideCount - 1, base + delta));
+      if (next === base) return;
+      pendingSlide = next;
+      flushPlan();
+      send({ type: 'goto', index: next });
+    }
+
+    $('prev').onclick = () => goBy(-1);
+    $('next').onclick = () => goBy(1);
     $('reset').onclick = () => {
-      if (confirm('Clear the current question and go back to slide 1?')) send({ type: 'reset' });
+      if (confirm('Clear the current question and go back to slide 1?')) {
+        flushPlan();
+        pendingSlide = null;
+        send({ type: 'reset' });
+      }
     };
     $('showqr').onclick = () => window.open(`/qr?s=${encodeURIComponent(SESSION)}`, '_blank', 'noopener');
     $('sessions').onclick = () => { location.href = '/present'; };
@@ -416,8 +824,8 @@
     document.addEventListener('keydown', (e) => {
       const tag = e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); send({ type: 'goto', index: state.slide + 1 }); }
-      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); send({ type: 'goto', index: state.slide - 1 }); }
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); goBy(1); }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goBy(-1); }
     });
 
     function paintTheme() {
